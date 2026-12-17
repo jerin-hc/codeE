@@ -11,8 +11,10 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IJiraService } from '../../../../../platform/jira/common/jira.js';
 import { JiraSearchRequest } from '../../../../../platform/jira/common/jiraModels.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { asCssVariableName } from '../../../../../platform/theme/common/colorUtils.js';
 import { ColorScheme, isHighContrast } from '../../../../../platform/theme/common/theme.js';
@@ -38,7 +40,11 @@ suite('JiraViewPane', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map()) {
-		const services = workbenchInstantiationService(undefined, store);
+		const services = workbenchInstantiationService({ configurationService: () => new TestConfigurationService({
+			jira: { deployment: 'dataCenter', baseUrl: 'https://jira.example.org/team/', pageSize: 50, requestTimeoutMs: 1000 },
+		}) }, store);
+		const opened: Parameters<IOpenerService['open']>[] = [];
+		services.stub(IOpenerService, { open: async (...args) => { opened.push(args); return true; } });
 		services.stub(IViewDescriptorService, { getViewLocationById: () => ViewContainerLocation.AuxiliaryBar, onDidChangeLocation: Event.None });
 		services.stub(IPreferencesService, {});
 		services.stub(IQuickInputService, { input: async () => query });
@@ -50,7 +56,7 @@ suite('JiraViewPane', () => {
 		const pane = store.add(services.createInstance(TestJiraViewPane, { id: 'testJira', title: 'Jira' }));
 		pane.renderBody(host);
 		pane.setVisible(true);
-		return { pane, host };
+		return { pane, host, opened };
 	}
 
 	async function openPane(...args: Parameters<typeof createPane>) {
@@ -70,7 +76,7 @@ suite('JiraViewPane', () => {
 				continuation: request.continuation ? undefined : 'next',
 			};
 		}, customQuery);
-		const cards = () => Array.from(host.querySelectorAll('.jira-issue-card'), card => card.getAttribute('aria-label')?.split(',')[0]);
+		const cards = () => Array.from(host.querySelectorAll('.jira-issue-card .label-name'), name => name.textContent);
 		assert.deepStrictEqual(cards(), ['Blocked', 'ToDo', 'In Progress', 'Paused', 'In-Review']);
 		assert.match(pane.getAccessibleContent(), /Paused, Paused .*Created/);
 		assert.match(requests[0].jql, /assignee = currentUser\(\).*ORDER BY created DESC/);
@@ -79,6 +85,81 @@ suite('JiraViewPane', () => {
 		await pane.search();
 		assert.deepStrictEqual({ query: requests.at(-1)?.jql, pages: requests.length, cards: cards() }, {
 			query: customQuery, pages: 3, cards: ['Blocked', 'ToDo', 'In Progress'],
+		});
+	});
+
+	test('groups assigned subtasks under shared story and epic context without counting the parents', async () => {
+		const issue = (key: string, type: string, parentKey?: string) => ({ id: key, key, parentKey, issueType: { id: type, name: type } });
+		const first = issue('DEMO-3', 'Sub-task', 'DEMO-2');
+		const second = issue('DEMO-4', 'Sub-task', 'DEMO-2');
+		const requests: string[] = [];
+		const { pane, host } = await openPane(async ({ jql, continuation }) => {
+			requests.push(jql);
+			if (jql.startsWith('assignee')) {
+				return continuation ? { issues: [second] } : { issues: [first], continuation: 'next' };
+			}
+			switch (jql) {
+				case 'key in (DEMO-2)': return { issues: [issue('DEMO-2', 'Story', 'DEMO-1')] };
+				case 'key in (DEMO-1)': return { issues: [issue('DEMO-1', 'Epic')] };
+				case 'project = DEMO': return { issues: [first] };
+				default: return assert.fail(`Unexpected query: ${jql}`);
+			}
+		}, 'project = DEMO');
+		const rows = () => Array.from(host.querySelectorAll('[role="treeitem"]'), row => [
+			row.querySelector('.label-name')?.textContent, row.getAttribute('aria-level'),
+		]);
+		assert.deepStrictEqual({
+			rows: rows(), parentQueries: requests.slice(2), content: pane.getAccessibleContent().split('\n'),
+		}, {
+			rows: [['DEMO-1', '1'], ['DEMO-2', '2'], ['DEMO-3', '3'], ['DEMO-4', '3']],
+			parentQueries: ['key in (DEMO-2)', 'key in (DEMO-1)'],
+			content: ['My active issues (2)', 'DEMO-1, Epic, Parent context', '  DEMO-2, Story, Parent context (under DEMO-1)',
+				'    DEMO-3, Sub-task, Development: Unavailable (under DEMO-2)', '    DEMO-4, Sub-task, Development: Unavailable (under DEMO-2)'],
+		});
+		host.querySelector<HTMLElement>('.monaco-tl-twistie')!.click();
+		assert.deepStrictEqual(rows(), [['DEMO-1', '1']]);
+		await pane.search();
+		assert.deepStrictEqual({ rows: rows(), queries: requests.slice(4) }, { rows: [['DEMO-3', '1']], queries: ['project = DEMO'] });
+	});
+
+	test('uses an assigned parent from a later page and keeps work whose epic is not visible', async () => {
+		const { pane } = await openPane(async ({ jql, continuation }) => {
+			if (jql.startsWith('assignee')) {
+				return continuation ? { issues: [{ key: 'DEMO-2', id: '2', parentKey: 'DEMO-1' }] } :
+					{ issues: [{ key: 'DEMO-3', id: '3', parentKey: 'DEMO-2' }], continuation: 'next' };
+			}
+			assert.strictEqual(jql, 'key in (DEMO-1)');
+			return { issues: [] };
+		});
+		assert.deepStrictEqual(pane.getAccessibleContent().split('\n'), [
+			'My active issues (2). Some parent issues are unavailable.',
+			'DEMO-2, Development: Unavailable', '  DEMO-3, Development: Unavailable (under DEMO-2)',
+		]);
+	});
+
+	test('opens the current card in Jira from the globe without opening in-pane details', async () => {
+		const { pane, host, opened } = await openPane(async ({ jql }) => ({
+			issues: jql.startsWith('assignee') ? [{ key: 'DEMO-2', id: '2', parentKey: 'DEMO-1' }]
+				: jql.startsWith('key in') ? [{ key: 'DEMO-1', id: '1' }] : [{ key: 'OTHER-3', id: '3' }],
+		}), 'project = OTHER');
+		const globes = () => host.querySelectorAll<HTMLElement>('.jira-issue-card .codicon-globe');
+		pane.focus();
+		for (const type of ['keydown', 'keyup']) {
+			dom.getActiveElement()!.dispatchEvent(new KeyboardEvent(type, { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+		}
+		assert.strictEqual(dom.getActiveElement(), globes()[0]);
+		for (const type of ['keydown', 'keyup']) {
+			dom.getActiveElement()!.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		}
+		globes()[1].click();
+		await pane.search();
+		globes()[0].click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			opened, actionName: globes()[0].getAttribute('aria-label'), detailsHidden: host.querySelector<HTMLElement>('.jira-details')!.hidden,
+		}, {
+			opened: ['DEMO-1', 'DEMO-2', 'OTHER-3'].map(key => [`https://jira.example.org/team/browse/${key}`, { openExternal: true, fromUserGesture: true }]),
+			actionName: 'Open OTHER-3 in Browser', detailsHidden: true,
 		});
 	});
 

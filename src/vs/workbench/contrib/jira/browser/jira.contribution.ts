@@ -73,7 +73,7 @@ AccessibleViewRegistry.register({
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.Jira,
 			{ type: AccessibleViewType.Help },
-			() => localize('jira.accessibilityHelp', "Use the arrow keys to navigate Jira issues. Press Enter to open an issue, then use Back to Results to return to the list. Use the view toolbar to search with JQL or refresh results. To return to the editor, use Focus First Editor Group{0}.", '<keybinding:workbench.action.focusFirstEditorGroup>'),
+			() => localize('jira.accessibilityHelp', "Use Up and Down to navigate Jira issues. In My active issues, use Right and Left to expand and collapse parents. Issues labeled parent context explain where your assigned work belongs. Press Enter for issue details, or press Tab then Enter to open the focused issue in your browser. Use Back to Results to return from details. Use the view toolbar to search with JQL or refresh results. To return to the editor, use Focus First Editor Group{0}.", '<keybinding:workbench.action.focusFirstEditorGroup>'),
 			() => viewsService.getViewWithId(viewId)?.focus(),
 			AccessibilityVerbositySettingId.Jira,
 		);

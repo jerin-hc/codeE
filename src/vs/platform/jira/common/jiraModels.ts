@@ -61,6 +61,7 @@ export interface JiraIssue {
 	readonly status?: JiraStatus;
 	readonly assignee?: JiraUser;
 	readonly issueType?: JiraIssueType;
+	readonly parentKey?: string;
 	readonly project?: JiraProject;
 }
 

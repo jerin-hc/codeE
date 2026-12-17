@@ -62,7 +62,7 @@ The service sends the email and token using HTTP Basic authentication over HTTPS
 
 ## Browse issues
 
-After connecting, **My active issues** lists your assigned To Do, In Progress, Paused, and In Review issues, newest created first. Each card shows the status and creation date, with a different neon border for each status. Use **Search Jira Issues** for custom JQL and **Load More** for its next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its read-only details; **Back to Results** restores the list without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
+After connecting, **My active issues** groups your assigned, non-Done issues under their Jira parents. For example, an assigned subtask appears under its story and epic even when both belong to someone else. Those ancestors are labeled **Parent context** and excluded from the assigned count. Use **Search Jira Issues** for flat custom JQL results and **Load More** for the next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its read-only details; **Back to Results** restores the results without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
 
 ## Provision credentials from workbench code
 
@@ -112,7 +112,7 @@ class ProjectIssueReader {
 
 To fetch one issue, call `getIssue('DEMO-123', token)`. For a single search page, call `jira.getIssues({ jql: 'project = DEMO' }, token)`. `maxResults` controls the **page size**, not the total number of matches. To continue, pass the returned `continuation` unchanged with the same site, account, JQL, and fields. Stop when it is absent; do not rely on `total`, which Cloud search does not return.
 
-Every `JiraIssue` has an `id` and `key`. The selectable fields are `summary`, `created` (Unix time in milliseconds), `description`, `status`, `assignee`, `issueType`, and `project`. Treat them as optional: a field may not have been requested, or the issue may have no value for it. Descriptions are plain text, including those converted from Atlassian Document Format.
+Every `JiraIssue` has an `id` and `key`. The selectable fields are `summary`, `created` (Unix time in milliseconds), `description`, `status`, `assignee`, `issueType`, `project`, and `parentKey`. Request `parentKey` in a search to follow the issue's immediate parent. Treat these fields as optional: a field may not have been requested, or the issue may have no value for it. Descriptions are plain text, including those converted from Atlassian Document Format.
 
 **Failures:** Branch on `JiraError.code`, not the localized message. `credentials` means no usable credential is stored; `authentication` means the credential was rejected or the account no longer matches. `permission` means access was denied, while `notFound` can mean missing **or** not visible. A `rateLimited` error may include `retryAfterSeconds`; the client does not retry automatically. Pass the caller's `CancellationToken` through searches and lookups: cancellation propagates as a VS Code cancellation error, distinct from a Jira `timeout`.
 

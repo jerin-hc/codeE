@@ -28,11 +28,11 @@
 	box-sizing: border-box;
 }
 
-.monaco-icon-label.jira-issue-card {
+.jira-issue-card {
 	box-sizing: border-box;
 	height: 100%;
 	display: grid;
-	grid-template-columns: auto minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr) auto;
 	column-gap: var(--vscode-spacing-size60);
 	align-content: center;
 	align-items: start;
@@ -43,7 +43,15 @@
 	line-height: 1.4;
 }
 
-.jira-issue-card > .monaco-icon-label-iconpath {
+.jira-issue-card > .monaco-icon-label {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: var(--vscode-spacing-size60);
+	align-items: start;
+	line-height: inherit;
+}
+
+.jira-issue-card .monaco-icon-label-iconpath {
 	height: var(--vscode-codiconFontSize);
 	margin: 0;
 }
@@ -62,12 +70,12 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.jira-issue-card > .monaco-icon-label-container > .monaco-icon-description-container > .label-description {
+.jira-issue-card .monaco-icon-label-container > .monaco-icon-description-container > .label-description {
 	margin-inline-start: 0;
 	opacity: 1;
 }
 
-.jira-issue-card > .monaco-icon-label-container > .monaco-icon-suffix-container > .label-suffix {
+.jira-issue-card .monaco-icon-label-container > .monaco-icon-suffix-container > .label-suffix {
 	font-size: 0.9em;
 	opacity: 1;
 }

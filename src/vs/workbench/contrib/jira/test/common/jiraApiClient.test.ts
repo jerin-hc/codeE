@@ -11,6 +11,35 @@ import { JiraConfiguration } from '../../../../../platform/jira/common/jiraConfi
 import { JiraCloudRequestService } from '../../../../../platform/jira/common/jiraRequest.js';
 import { JiraApiClient } from '../../common/jiraApiClient.js';
 
+suite('JiraApiClient issue parents', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const deployment of ['cloud', 'dataCenter'] as const) {
+		test(`reads ${deployment} hierarchy fields without guessing the Epic Link field ID`, async () => {
+			const config = { deployment, baseUrl: 'https://example.atlassian.net', pageSize: 50, requestTimeoutMs: 1000 };
+			const client = new JiraApiClient(config, 'test', undefined, {
+				_serviceBrand: undefined,
+				request: async ({ url, body }) => {
+					if (url.endsWith('/rest/api/2/field')) {
+						return [{ id: 'customfield_12345', schema: { custom: 'com.pyxis.greenhopper.jira:gh-epic-link' } }];
+					}
+					assert.deepStrictEqual(body, {
+						jql: 'project = DEMO', maxResults: 50,
+						...(deployment === 'cloud' ? { fields: ['parent'], nextPageToken: undefined } : { fields: ['parent', 'customfield_12345'], startAt: 0 }),
+					});
+					return { startAt: 0, total: 3, maxResults: 50, issues: [
+						{ id: '1', key: 'DEMO-1', fields: {} },
+						{ id: '2', key: 'DEMO-2', fields: deployment === 'cloud' ? { parent: { key: 'DEMO-1' } } : { customfield_12345: 'DEMO-1' } },
+						{ id: '3', key: 'DEMO-3', fields: { parent: { key: 'DEMO-2' }, customfield_12345: 'DEMO-1' } },
+					] };
+				},
+			});
+			const page = await client.getIssues({ jql: 'project = DEMO', fields: ['parentKey'] }, 'account', CancellationToken.None);
+			assert.deepStrictEqual(page.issues.map(issue => issue.parentKey), [undefined, 'DEMO-1', 'DEMO-2']);
+		});
+	}
+});
+
 suite('JiraApiClient comments', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 

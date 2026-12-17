@@ -98,7 +98,7 @@ function descriptionText(value: unknown, depth = 0): string {
 	return node.content.map(child => descriptionText(child, depth + 1)).join(inline ? '' : '\n');
 }
 
-function issue(value: unknown, deployment: JiraConfiguration['deployment']): JiraIssue {
+function issue(value: unknown, deployment: JiraConfiguration['deployment'], epicLinkField?: string): JiraIssue {
 	const entry = record(value);
 	const fields = record(entry.fields ?? {});
 	return {
@@ -116,11 +116,15 @@ function issue(value: unknown, deployment: JiraConfiguration['deployment']): Jir
 		status: optional(fields.status, status),
 		assignee: optional(fields.assignee, assignee => user(assignee, deployment)),
 		issueType: optional(fields.issuetype, issueType),
+		parentKey: optional(fields.parent, parent => identifier(record(parent).key)) ?? (epicLinkField ? optional(fields[epicLinkField], identifier) : undefined),
 		project: optional(fields.project, project => ({ ...named(project), key: identifier(record(project).key) })),
 	};
 }
 
-function wireField(field: typeof defaultFields[number]): string {
+function wireField(field: typeof defaultFields[number] | 'parentKey'): string {
+	if (field === 'parentKey') {
+		return 'parent';
+	}
 	if (!defaultFields.includes(field)) {
 		throw new JiraError('invalidSearch');
 	}
@@ -183,6 +187,20 @@ export class JiraApiClient {
 
 	async getCurrentUser(token: CancellationToken): Promise<JiraUser> {
 		return user(await this.request(`${this.apiBase}/myself`, token), this.config.deployment);
+	}
+
+	private async getEpicLinkField(token: CancellationToken): Promise<string | undefined> {
+		const fields = await this.request(`${this.apiBase}/field`, token);
+		if (!Array.isArray(fields)) {
+			throw new JiraError('invalidResponse');
+		}
+		for (const value of fields) {
+			const field = record(value);
+			if (field.schema && record(field.schema).custom === 'com.pyxis.greenhopper.jira:gh-epic-link') {
+				return identifier(field.id);
+			}
+		}
+		return undefined;
 	}
 
 	async getIssue(key: string, token: CancellationToken): Promise<JiraIssue> {
@@ -271,6 +289,11 @@ export class JiraApiClient {
 			throw new JiraError('invalidSearch');
 		}
 		const fields = (search.fields ?? defaultFields).map(wireField);
+		// Data Center stores story-to-epic links in a site-specific Jira Software field.
+		const epicLinkField = this.config.deployment === 'dataCenter' && fields.includes('parent') ? await this.getEpicLinkField(token) : undefined;
+		if (epicLinkField) {
+			fields.push(epicLinkField);
+		}
 		if (!fields.length) {
 			// Cloud enhanced search otherwise returns IDs only, but JiraIssue also requires the key.
 			fields.push('key');
@@ -291,7 +314,7 @@ export class JiraApiClient {
 		if (!Array.isArray(data.issues) || (rejectWarnings && Array.isArray(data.warningMessages) && data.warningMessages.length)) {
 			throw new JiraError('invalidResponse');
 		}
-		const issues = data.issues.map(entry => issue(entry, this.config.deployment));
+		const issues = data.issues.map(entry => issue(entry, this.config.deployment, epicLinkField));
 		if (cloud) {
 			const next = optional(data.nextPageToken, identifier);
 			if ((data.isLast !== undefined && typeof data.isLast !== 'boolean') || (data.isLast === false && !next) || (next && next === cursor && !data.isLast)) {

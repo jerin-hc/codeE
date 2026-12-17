@@ -5,16 +5,21 @@
 
 import * as dom from '../../../../base/browser/dom.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
+import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
+import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
-import { IListRenderer } from '../../../../base/browser/ui/list/list.js';
+import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
+import { Action } from '../../../../base/common/actions.js';
 import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../base/common/date.js';
 import { Event } from '../../../../base/common/event.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { regionalLocale } from '../../../../base/common/platform.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
+import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -22,9 +27,10 @@ import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IJiraService, JiraError } from '../../../../platform/jira/common/jira.js';
 import { maxJiraPageSize, readJiraConfiguration } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { isJiraAccountEmail, JiraDevelopmentStatus, JiraIssue } from '../../../../platform/jira/common/jiraModels.js';
+import { isJiraAccountEmail, isJiraIssueKey, JiraDevelopmentStatus, JiraIssue } from '../../../../platform/jira/common/jiraModels.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
-import { WorkbenchList } from '../../../../platform/list/browser/listService.js';
+import { WorkbenchObjectTree } from '../../../../platform/list/browser/listService.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -34,6 +40,7 @@ import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPan
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
+import { getJiraIssueAncestors, jiraCardFields, jiraHierarchyFields } from '../common/jiraIssueHierarchy.js';
 import './media/jiraViewPane.css';
 
 const defaultQuery = 'assignee = currentUser() AND statusCategory != Done ORDER BY created DESC, key ASC';
@@ -66,7 +73,8 @@ function issueMetadata(issue: JiraIssue): string {
 }
 
 interface JiraCard extends JiraIssue {
-	readonly development?: JiraDevelopmentStatus;
+	readonly contextOnly?: boolean;
+	development?: JiraDevelopmentStatus;
 }
 
 const prCreatedSignal = ['hasPullRequest', localize('prCreated', "PR created")] as const;
@@ -99,24 +107,91 @@ function developmentLabel(status: JiraDevelopmentStatus | undefined, detailed = 
 	].filter(Boolean).join('\n');
 }
 
+function cardDescription(issue: JiraCard): string {
+	return issue.contextOnly ? localize('parentContext', "Parent context") : developmentLabel(issue.development);
+}
+
 function issueLabel(issue: JiraCard): string {
 	const title = issue.issueType?.name ? localize('issueTitleWithType', "{0}, {1}", issueTitle(issue), issue.issueType.name) : issueTitle(issue);
 	const metadata = issueMetadata(issue);
 	return metadata
-		? localize('issueLabelWithMetadata', "{0}, {1}, {2}", title, metadata, developmentLabel(issue.development))
-		: localize('issueLabel', "{0}, {1}", title, developmentLabel(issue.development));
+		? localize('issueLabelWithMetadata', "{0}, {1}, {2}", title, metadata, cardDescription(issue))
+		: localize('issueLabel', "{0}, {1}", title, cardDescription(issue));
 }
 
-const issueRenderer: IListRenderer<JiraCard, IconLabel> = {
-	templateId: 'jiraIssue',
-	renderTemplate: container => new IconLabel(container),
-	renderElement: (issue, _index, label) => {
+class JiraIssueCard extends Disposable {
+	private readonly container: HTMLElement;
+	private readonly label: IconLabel;
+	private readonly openInWeb: Action;
+	private key = '';
+
+	constructor(
+		parent: HTMLElement,
+		hoverDelegate: IHoverDelegate,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IOpenerService openerService: IOpenerService,
+		@INotificationService notificationService: INotificationService,
+	) {
+		super();
+		this.container = dom.append(parent, dom.$('.jira-issue-card'));
+		this.label = this._register(new IconLabel(this.container));
+		this.openInWeb = this._register(new Action('jira.openInWeb', '', ThemeIcon.asClassName(Codicon.globe), true, async () => {
+			const key = this.key;
+			if (!isJiraIssueKey(key)) {
+				throw new JiraError('invalidIssueKey');
+			}
+			const { baseUrl } = readJiraConfiguration(configurationService);
+			if (!await openerService.open(`${baseUrl}/browse/${encodeURIComponent(key)}`, { openExternal: true, fromUserGesture: true })) {
+				throw new Error(localize('openIssueFailed', "Could not open {0} in your browser.", key));
+			}
+		}));
+		const toolbar = this._register(instantiationService.createInstance(WorkbenchToolBar, this.container, { hoverDelegate }));
+		this._register(toolbar.actionRunner.onDidRun(({ error }) => {
+			if (error) {
+				notificationService.error(error);
+			}
+		}));
+		toolbar.setActions([this.openInWeb]);
+	}
+
+	render(issue: JiraCard): void {
+		this.key = issue.key;
+		this.openInWeb.label = localize('openIssueInWeb', "Open {0} in Browser", issue.key);
 		const { border, icon } = (issue.status?.category !== undefined ? statusCategories.get(issue.status.category) : undefined) ?? otherStatus;
-		label.setLabel(issueTitle(issue), developmentLabel(issue.development), { suffix: issueMetadata(issue), title: issueLabel(issue), extraClasses: ['jira-issue-card'], iconPath: icon });
-		label.element.style.setProperty('--jira-card-border', border);
-	},
-	disposeTemplate: label => label.dispose(),
-};
+		const type = issue.issueType?.name;
+		const metadata = issueMetadata(issue);
+		const suffix = type && metadata ? localize('issueTypeAndMetadata', "{0} \u00b7 {1}", type, metadata) : type || metadata;
+		this.label.setLabel(issueTitle(issue), cardDescription(issue), { suffix, title: issueLabel(issue), iconPath: icon });
+		this.container.style.setProperty('--jira-card-border', border);
+	}
+}
+
+interface JiraTreeElement {
+	readonly element: JiraCard;
+	readonly children: JiraTreeElement[];
+}
+
+function issueTree(cards: ReadonlyMap<string, JiraCard>, grouped: boolean): JiraTreeElement[] {
+	const roots: JiraTreeElement[] = [];
+	const placed = new Map<JiraCard, JiraTreeElement>();
+	for (const card of cards.values()) {
+		const path = new Set<JiraCard>();
+		let current: JiraCard | undefined = card;
+		while (current && !placed.has(current) && !path.has(current)) {
+			path.add(current);
+			current = grouped && current.parentKey ? cards.get(current.parentKey.toUpperCase()) : undefined;
+		}
+		let children = (current && placed.get(current)?.children) ?? roots;
+		for (const element of [...path].reverse()) {
+			const node: JiraTreeElement = { element, children: [] };
+			children.push(node);
+			placed.set(element, node);
+			children = node.children;
+		}
+	}
+	return roots;
+}
 
 interface PaneButton {
 	label: string;
@@ -134,7 +209,8 @@ export class JiraViewPane extends ViewPane {
 	private message!: HTMLElement;
 	private details!: HTMLElement;
 	private listContainer!: HTMLElement;
-	private list!: WorkbenchList<JiraCard>;
+	private tree!: WorkbenchObjectTree<JiraCard>;
+	private readonly cards = new Map<string, JiraCard>();
 	private button!: Button;
 	private buttonContainer!: HTMLElement;
 	private buttonAction?: PaneButton;
@@ -162,15 +238,25 @@ export class JiraViewPane extends ViewPane {
 		this.root = dom.append(container, dom.$('.jira-pane'));
 		this.message = dom.append(this.root, dom.$('.jira-message', { role: 'status', tabindex: -1 }));
 		this.listContainer = dom.append(this.root, dom.$('.jira-list'));
-		this.list = this._register(this.instantiationService.createInstance(WorkbenchList<JiraCard>, 'JiraIssues', this.listContainer,
+		const hoverDelegate = this._register(createInstantHoverDelegate());
+		const issueRenderer: ITreeRenderer<JiraCard, void, JiraIssueCard> = {
+			templateId: 'jiraIssue',
+			renderTemplate: parent => this.instantiationService.createInstance(JiraIssueCard, parent, hoverDelegate),
+			renderElement: ({ element }, _index, card) => card.render(element),
+			disposeTemplate: card => card.dispose(),
+		};
+		this.tree = this._register(this.instantiationService.createInstance(WorkbenchObjectTree<JiraCard>, 'JiraIssues', this.listContainer,
 			{ getHeight: () => 82, getTemplateId: () => issueRenderer.templateId }, [issueRenderer], {
 				multipleSelectionSupport: false,
+				collapseByDefault: false,
+				expandOnlyOnTwistieClick: true,
+				expandOnDoubleClick: false,
 				identityProvider: { getId: issue => issue.id },
 				accessibilityProvider: { getWidgetAriaLabel: () => localize('issues', "Jira issues"), getAriaLabel: issueLabel },
 				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: issueTitle },
 				overrideStyles: this.getLocationBasedColors().listOverrideStyles,
 			}));
-		this._register(this.list.onDidOpen(({ element }) => {
+		this._register(this.tree.onDidOpen(({ element }) => {
 			if (element) {
 				void this.openIssue(element);
 			}
@@ -212,12 +298,12 @@ export class JiraViewPane extends ViewPane {
 	}
 
 	override focus(): void {
-		if (!this.list) {
+		if (!this.tree) {
 			super.focus();
 		} else if (!this.details.hidden) {
 			this.details.focus();
 		} else if (!this.listContainer.hidden) {
-			this.list.domFocus();
+			this.tree.domFocus();
 		} else if (this.buttonAction) {
 			this.button.focus();
 		} else {
@@ -227,25 +313,25 @@ export class JiraViewPane extends ViewPane {
 
 	protected override layoutBody(height: number, width: number): void {
 		super.layoutBody(height, width);
-		this.list?.layout(this.listContainer.clientHeight, width);
+		this.tree?.layout(this.listContainer.clientHeight, width);
 	}
 
 	private present(message: string, action?: PaneButton, details?: string): void {
 		const hadFocus = dom.isAncestorOfActiveElement(this.root);
-		const focusLeavingList = dom.isAncestorOfActiveElement(this.listContainer) && (!this.list.length || details !== undefined);
+		const focusLeavingList = dom.isAncestorOfActiveElement(this.listContainer) && (!this.cards.size || details !== undefined);
 		const focusLeavingDetails = dom.isActiveElement(this.details) && details === undefined;
 		const focusLeavingButton = dom.isAncestorOfActiveElement(this.buttonContainer) && !action;
 		this.message.textContent = message;
 		this.details.textContent = details ?? '';
 		this.details.hidden = details === undefined;
-		this.listContainer.hidden = !this.list.length || details !== undefined;
+		this.listContainer.hidden = !this.cards.size || details !== undefined;
 		this.buttonAction = action;
 		this.buttonContainer.hidden = !action;
 		if (action) {
 			this.button.label = action.label;
 		}
 		if (!this.listContainer.hidden) {
-			this.list.layout(this.listContainer.clientHeight, this.listContainer.clientWidth);
+			this.tree.layout(this.listContainer.clientHeight, this.listContainer.clientWidth);
 		}
 		if (hadFocus && (focusLeavingList || focusLeavingDetails || focusLeavingButton || dom.isActiveElement(this.message))) {
 			this.focus();
@@ -253,16 +339,26 @@ export class JiraViewPane extends ViewPane {
 	}
 
 	getAccessibleContent(): string {
-		return [
-			this.message.textContent,
-			this.details.hidden ? undefined : this.details.textContent,
-			...(!this.listContainer.hidden ? Array.from({ length: this.list.length }, (_, i) => issueLabel(this.list.element(i))) : []),
-		].filter(Boolean).join('\n');
+		const lines = [this.message.textContent, this.details.hidden ? undefined : this.details.textContent];
+		if (!this.listContainer.hidden) {
+			const appendChildren = (parent: JiraCard | null, depth: number) => {
+				for (const { element } of this.tree.getNode(parent).children) {
+					if (element) {
+						const label = issueLabel(element);
+						lines.push('  '.repeat(depth) + (parent ? localize('issueUnderParent', "{0} (under {1})", label, parent.key) : label));
+						appendChildren(element, depth + 1);
+					}
+				}
+			};
+			appendChildren(null, 0);
+		}
+		return lines.filter(Boolean).join('\n');
 	}
 
 	private clearResults(): void {
 		this.continuation = undefined;
-		this.list.splice(0, this.list.length);
+		this.cards.clear();
+		this.tree.setChildren(null, []);
 	}
 
 	private async run(operation: (token: CancellationToken) => Promise<void>, retry: PaneButton): Promise<void> {
@@ -316,35 +412,55 @@ export class JiraViewPane extends ViewPane {
 	private loadPage(): Promise<void> {
 		return this.run(async token => {
 			const query = this.query;
-			do {
-				this.present(localize('loading', "Loading Jira issues\u2026"));
-				const page = await this.jira.getIssues({ jql: query ?? defaultQuery, fields: ['summary', 'status', 'created', 'issueType'], continuation: this.continuation }, token).catch(error => {
-					// A response from Jira means a stored credential was used, even if the request was rejected.
-					if (!token.isCancellationRequested && error instanceof JiraError && error.status !== undefined) {
-						this.hasCredentials.set(true);
+			this.present(localize('loading', "Loading Jira issues\u2026"));
+			try {
+				do {
+					const page = await this.jira.getIssues({ jql: query ?? defaultQuery, fields: query === undefined ? jiraHierarchyFields : jiraCardFields, continuation: this.continuation }, token);
+					CancellationToken.throwIfCanceled(token);
+					this.hasCredentials.set(true);
+					for (const issue of page.issues) {
+						this.cards.set(issue.key.toUpperCase(), { ...issue });
 					}
-					throw error;
-				});
-				CancellationToken.throwIfCanceled(token);
-				this.hasCredentials.set(true);
-				this.list.splice(this.list.length, 0, page.issues);
-				if (this.list.length && !this.list.getFocus().length) {
-					this.list.setFocus([0]);
+					this.continuation = page.continuation;
+				} while (query === undefined && this.continuation !== undefined);
+				if (query === undefined) {
+					const ancestors = await getJiraIssueAncestors(this.jira, Array.from(this.cards.values()), token);
+					CancellationToken.throwIfCanceled(token);
+					for (const issue of ancestors) {
+						this.cards.set(issue.key.toUpperCase(), { ...issue, contextOnly: true });
+					}
 				}
-				this.continuation = page.continuation;
-			} while (query === undefined && this.continuation !== undefined && this.isBodyVisible());
+			} catch (error) {
+				// A response from Jira means a stored credential was used, even if the request was rejected.
+				if (!token.isCancellationRequested && error instanceof JiraError && error.status !== undefined) {
+					this.hasCredentials.set(true);
+				}
+				throw error;
+			} finally {
+				if (!token.isCancellationRequested) {
+					this.renderIssues();
+				}
+			}
 			this.showResults();
-			await this.loadDevelopment(0, this.list.length, token);
-		}, { label: localize('retry', "Retry"), run: () => this.loadPage() });
+			await this.loadDevelopment(this.pendingDevelopment(), token);
+		}, { label: localize('retry', "Retry"), run: () => this.query === undefined ? this.refresh() : this.loadPage() });
 	}
 
-	private async loadDevelopment(start: number, end: number, token: CancellationToken): Promise<void> {
-		for (let i = start; i < end; i += maxJiraPageSize) {
-			const cards = Array.from({ length: Math.min(maxJiraPageSize, end - i) }, (_, offset) => this.list.element(i + offset));
-			const pending = cards.filter(card => !card.development);
-			if (!pending.length) {
-				continue;
-			}
+	private renderIssues(): void {
+		const roots = issueTree(this.cards, this.query === undefined);
+		this.tree.setChildren(null, roots);
+		if (roots.length && !this.tree.getFocus().length) {
+			this.tree.setFocus([roots[0].element]);
+		}
+	}
+
+	private pendingDevelopment(): JiraCard[] {
+		return Array.from(this.cards.values()).filter(card => !card.contextOnly && !card.development);
+	}
+
+	private async loadDevelopment(cards: readonly JiraCard[], token: CancellationToken): Promise<void> {
+		for (let i = 0; i < cards.length; i += maxJiraPageSize) {
+			const pending = cards.slice(i, i + maxJiraPageSize);
 			let statuses: ReadonlyMap<string, JiraDevelopmentStatus> | undefined;
 			try {
 				statuses = await this.jira.getDevelopmentStatus(pending.map(issue => issue.key), token);
@@ -354,15 +470,23 @@ export class JiraViewPane extends ViewPane {
 				}
 			}
 			CancellationToken.throwIfCanceled(token);
-			this.list.splice(i, cards.length, cards.map(card => card.development ? card : { ...card, development: statuses?.get(card.key) ?? {} }));
+			for (const card of pending) {
+				card.development = statuses?.get(card.key) ?? {};
+				this.tree.rerender(card);
+			}
 		}
 	}
 
 	private showResults(): void {
 		const title = this.query ?? localize('myIssues', "My active issues");
-		const message = this.list.length || this.continuation !== undefined
-			? localize('results', "{0} ({1})", title, this.list.length)
+		const cards = Array.from(this.cards.values());
+		const count = cards.filter(card => !card.contextOnly).length;
+		let message = count || this.continuation !== undefined
+			? localize('results', "{0} ({1})", title, count)
 			: localize('empty', "{0}: No issues found.", title);
+		if (this.query === undefined && cards.some(card => card.parentKey && !this.cards.has(card.parentKey.toUpperCase()))) {
+			message = localize('unavailableParents', "{0}. Some parent issues are unavailable.", message);
+		}
 		this.present(message, this.continuation === undefined ? undefined : {
 			label: localize('more', "Load More"), run: () => this.loadPage(),
 		});
@@ -374,7 +498,7 @@ export class JiraViewPane extends ViewPane {
 		try {
 			const query = await this.quickInput.input({
 				title: localize('search', "Search Jira Issues"),
-				prompt: localize('query', "Enter a JQL query, or leave it empty to see your active issues, newest created first."),
+				prompt: localize('query', "Enter a JQL query, or leave it empty to see your active issues grouped by parent."),
 				value: this.query,
 			}, token);
 			if (!token.isCancellationRequested && query !== undefined) {
@@ -402,10 +526,9 @@ export class JiraViewPane extends ViewPane {
 			].join('\n');
 			this.present(issueTitle(issue), { label: localize('back', "Back to Results"), run: () => this.backToResults() }, content(card.development));
 			if (!card.development) {
-				const index = this.list.indexOf(card);
-				await this.loadDevelopment(index, index + 1, token);
+				await this.loadDevelopment([card], token);
 				CancellationToken.throwIfCanceled(token);
-				this.details.textContent = content(this.list.element(index).development);
+				this.details.textContent = content(card.development);
 			}
 		}, { label: localize('retry', "Retry"), run: () => this.openIssue(card) });
 	}
@@ -413,8 +536,8 @@ export class JiraViewPane extends ViewPane {
 	private backToResults(): Promise<void> {
 		return this.run(async token => {
 			this.showResults();
-			this.list.domFocus();
-			await this.loadDevelopment(0, this.list.length, token);
+			this.tree.domFocus();
+			await this.loadDevelopment(this.pendingDevelopment(), token);
 		}, { label: localize('retry', "Retry"), run: () => this.backToResults() });
 	}
 
