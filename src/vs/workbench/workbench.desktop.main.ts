@@ -109,10 +109,13 @@ import { registerSingleton } from '../platform/instantiation/common/extensions.j
 import { IUserDataInitializationService, UserDataInitializationService } from './services/userData/browser/userDataInit.js';
 import { SyncDescriptor } from '../platform/instantiation/common/descriptors.js';
 import { registerSharedProcessRemoteService } from '../platform/ipc/electron-browser/services.js';
+import { IJiraCloudRequestService } from '../platform/jira/common/jiraRequest.js';
+import { jiraCloudChannel, JiraCloudRequestChannelClient } from '../platform/jira/common/jiraRequestIpc.js';
 import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataInitializationService, [[]], true));
 registerSharedProcessRemoteService(ICloudSandboxPortRelayService, CLOUD_SANDBOX_PORT_RELAY_CHANNEL);
+registerSharedProcessRemoteService(IJiraCloudRequestService, jiraCloudChannel, { channelClientCtor: JiraCloudRequestChannelClient });
 
 
 //#endregion

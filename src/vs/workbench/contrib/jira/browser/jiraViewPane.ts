@@ -1,0 +1,368 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import * as dom from '../../../../base/browser/dom.js';
+import { Button } from '../../../../base/browser/ui/button/button.js';
+import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
+import { IListRenderer } from '../../../../base/browser/ui/list/list.js';
+import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { Event } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { localize } from '../../../../nls.js';
+import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IJiraService, JiraError } from '../../../../platform/jira/common/jira.js';
+import { readJiraConfiguration } from '../../../../platform/jira/common/jiraConfiguration.js';
+import { isJiraAccountEmail, JiraIssue } from '../../../../platform/jira/common/jiraModels.js';
+import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { WorkbenchList } from '../../../../platform/list/browser/listService.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
+import { IViewDescriptorService } from '../../../common/views.js';
+import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
+import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
+import './media/jiraViewPane.css';
+
+const defaultQuery = 'assignee = currentUser() AND resolution IS EMPTY ORDER BY updated DESC';
+export const jiraHasCredentials = new RawContextKey<boolean>('jiraHasCredentials', false);
+
+function issueTitle(issue: JiraIssue): string {
+	return issue.summary ? localize('issueTitle', "{0}: {1}", issue.key, issue.summary) : issue.key;
+}
+
+function issueLabel(issue: JiraIssue): string {
+	return issue.status ? localize('issueLabel', "{0}, {1}", issueTitle(issue), issue.status.name) : issueTitle(issue);
+}
+
+const issueRenderer: IListRenderer<JiraIssue, IconLabel> = {
+	templateId: 'jiraIssue',
+	renderTemplate: container => new IconLabel(container),
+	renderElement: (issue, _index, label) => label.setLabel(issueTitle(issue), issue.status?.name, { title: issueLabel(issue) }),
+	disposeTemplate: label => label.dispose(),
+};
+
+interface PaneButton {
+	label: string;
+	run(): void;
+}
+
+export class JiraViewPane extends ViewPane {
+	private readonly operation = this._register(new DisposableStore());
+	private readonly queryPrompt = this._register(new DisposableStore());
+	private readonly hasCredentials = jiraHasCredentials.bindTo(this.scopedContextKeyService);
+	private query = defaultQuery;
+	private continuation: string | undefined;
+	private needsRefresh = true;
+	private root!: HTMLElement;
+	private message!: HTMLElement;
+	private details!: HTMLElement;
+	private listContainer!: HTMLElement;
+	private list!: WorkbenchList<JiraIssue>;
+	private button!: Button;
+	private buttonContainer!: HTMLElement;
+	private buttonAction?: PaneButton;
+
+	constructor(
+		options: IViewPaneOptions,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IOpenerService openerService: IOpenerService,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IJiraService private readonly jira: IJiraService,
+		@IQuickInputService private readonly quickInput: IQuickInputService,
+		@IPreferencesService private readonly preferences: IPreferencesService,
+	) {
+		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
+	}
+
+	protected override renderBody(container: HTMLElement): void {
+		super.renderBody(container);
+		this.root = dom.append(container, dom.$('.jira-pane'));
+		this.message = dom.append(this.root, dom.$('.jira-message', { role: 'status', tabindex: -1 }));
+		this.listContainer = dom.append(this.root, dom.$('.jira-list'));
+		this.list = this._register(this.instantiationService.createInstance(WorkbenchList<JiraIssue>, 'JiraIssues', this.listContainer,
+			{ getHeight: () => 22, getTemplateId: () => issueRenderer.templateId }, [issueRenderer], {
+				multipleSelectionSupport: false,
+				accessibilityProvider: { getWidgetAriaLabel: () => localize('issues', "Jira issues"), getAriaLabel: issueLabel },
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: issueTitle },
+				overrideStyles: this.getLocationBasedColors().listOverrideStyles,
+			}));
+		this._register(this.list.onDidOpen(({ element }) => {
+			if (element) {
+				void this.openIssue(element.key);
+			}
+		}));
+		this.details = dom.append(this.root, dom.$('.jira-details', { tabindex: 0, role: 'region', 'aria-label': localize('details', "Issue details") }));
+		this.buttonContainer = dom.append(this.root, dom.$('.jira-action'));
+		this.button = this._register(new Button(this.buttonContainer, defaultButtonStyles));
+		this._register(this.button.onDidClick(() => this.buttonAction?.run()));
+
+		const hint = dom.append(this.root, dom.$('.jira-hint', {}, localize('helpHint', "For keyboard navigation, run Open Accessibility Help from the Command Palette.")));
+		const showHint = ContextKeyExpr.and(CONTEXT_ACCESSIBILITY_MODE_ENABLED, ContextKeyExpr.has(`config.${AccessibilityVerbositySettingId.Jira}`))!;
+		const hintKeys = new Set(showHint.keys());
+		this._register(Event.runAndSubscribe(Event.filter(this.contextKeyService.onDidChangeContext, e => e.affectsSome(hintKeys)), () => {
+			hint.hidden = !this.contextKeyService.contextMatchesRules(showHint);
+		}));
+
+		this.present('');
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('jira')) {
+				this.operation.clear();
+				this.queryPrompt.clear();
+				if (e.affectsConfiguration('jira.baseUrl') || e.affectsConfiguration('jira.deployment')) {
+					this.query = defaultQuery;
+					this.hasCredentials.reset();
+				}
+				this.clearResults();
+				this.present('');
+				this.needsRefresh = true;
+				if (this.isBodyVisible()) {
+					void this.refresh();
+				}
+			}
+		}));
+		this._register(Event.runAndSubscribe(this.onDidChangeBodyVisibility, () => {
+			if (this.needsRefresh && this.isBodyVisible()) {
+				void this.refresh();
+			}
+		}));
+	}
+
+	override focus(): void {
+		if (!this.list) {
+			super.focus();
+		} else if (!this.details.hidden) {
+			this.details.focus();
+		} else if (!this.listContainer.hidden) {
+			this.list.domFocus();
+		} else if (this.buttonAction) {
+			this.button.focus();
+		} else {
+			this.message.focus();
+		}
+	}
+
+	protected override layoutBody(height: number, width: number): void {
+		super.layoutBody(height, width);
+		this.list?.layout(this.listContainer.clientHeight, width);
+	}
+
+	private present(message: string, action?: PaneButton, details?: string): void {
+		const hadFocus = dom.isAncestorOfActiveElement(this.root);
+		const focusLeavingList = dom.isAncestorOfActiveElement(this.listContainer) && (!this.list.length || details !== undefined);
+		const focusLeavingDetails = dom.isActiveElement(this.details) && details === undefined;
+		const focusLeavingButton = dom.isAncestorOfActiveElement(this.buttonContainer) && !action;
+		this.message.textContent = message;
+		this.details.textContent = details ?? '';
+		this.details.hidden = details === undefined;
+		this.listContainer.hidden = !this.list.length || details !== undefined;
+		this.buttonAction = action;
+		this.buttonContainer.hidden = !action;
+		if (action) {
+			this.button.label = action.label;
+		}
+		if (!this.listContainer.hidden) {
+			this.list.layout(this.listContainer.clientHeight, this.listContainer.clientWidth);
+		}
+		if (hadFocus && (focusLeavingList || focusLeavingDetails || focusLeavingButton || dom.isActiveElement(this.message))) {
+			this.focus();
+		}
+	}
+
+	getAccessibleContent(): string {
+		return [
+			this.message.textContent,
+			this.details.hidden ? undefined : this.details.textContent,
+			...(!this.listContainer.hidden ? Array.from({ length: this.list.length }, (_, i) => issueLabel(this.list.element(i))) : []),
+		].filter(Boolean).join('\n');
+	}
+
+	private clearResults(): void {
+		this.continuation = undefined;
+		this.list.splice(0, this.list.length);
+	}
+
+	private async run(operation: (token: CancellationToken) => Promise<void>, retry: PaneButton): Promise<void> {
+		this.operation.clear();
+		const token = cancelOnDispose(this.operation);
+		try {
+			await operation(token);
+		} catch (error) {
+			if (token.isCancellationRequested) {
+				return;
+			}
+			if (!(error instanceof JiraError)) {
+				this.present(localize('unexpectedError', "The Jira operation could not be completed."), retry);
+				throw error;
+			}
+			if (error.code === 'configuration' || error.code === 'cloudSite' || error.code === 'authentication' || error.code === 'credentials') {
+				if (error.code !== 'authentication') {
+					this.hasCredentials.reset();
+				}
+				this.clearResults();
+				if (error.code === 'configuration' || error.code === 'cloudSite') {
+					this.present(error.message, {
+						label: localize('settings', "Open Jira Settings"),
+						run: () => this.preferences.openApplicationSettings({ jsonEditor: true, revealSetting: { key: 'jira.baseUrl' } }),
+					});
+				} else {
+					this.present(error.message, this.connectButton());
+				}
+			} else {
+				const message = error.code === 'rateLimited' && error.retryAfterSeconds !== undefined
+					? localize('retryAfter', "Jira is rate limiting requests. Try again in {0} seconds.", error.retryAfterSeconds)
+					: error.message;
+				this.present(message, retry);
+			}
+		} finally {
+			if (!token.isCancellationRequested) {
+				this.operation.clear();
+			}
+		}
+	}
+
+	async refresh(): Promise<void> {
+		this.needsRefresh = !this.isBodyVisible();
+		if (this.needsRefresh) {
+			return;
+		}
+		this.clearResults();
+		await this.loadPage();
+	}
+
+	private loadPage(): Promise<void> {
+		return this.run(async token => {
+			this.present(localize('loading', "Loading Jira issues\u2026"));
+			const page = await this.jira.getIssues({ jql: this.query, fields: ['summary', 'status'], continuation: this.continuation }, token).catch(error => {
+				// A response from Jira means a stored credential was used, even if the request was rejected.
+				if (!token.isCancellationRequested && error instanceof JiraError && error.status !== undefined) {
+					this.hasCredentials.set(true);
+				}
+				throw error;
+			});
+			CancellationToken.throwIfCanceled(token);
+			this.hasCredentials.set(true);
+			this.list.splice(this.list.length, 0, page.issues);
+			if (this.list.length && !this.list.getFocus().length) {
+				this.list.setFocus([0]);
+			}
+			this.continuation = page.continuation;
+			this.showResults();
+		}, { label: localize('retry', "Retry"), run: () => this.loadPage() });
+	}
+
+	private showResults(): void {
+		const title = this.query === defaultQuery ? localize('myIssues', "My Open Issues") : this.query;
+		const message = this.list.length || this.continuation !== undefined
+			? localize('results', "{0} ({1})", title, this.list.length)
+			: localize('empty', "{0}: No issues found.", title);
+		this.present(message, this.continuation === undefined ? undefined : {
+			label: localize('more', "Load More"), run: () => this.loadPage(),
+		});
+	}
+
+	async search(): Promise<void> {
+		this.queryPrompt.clear();
+		const token = cancelOnDispose(this.queryPrompt);
+		try {
+			const query = await this.quickInput.input({
+				title: localize('search', "Search Jira Issues"),
+				prompt: localize('query', "Enter a JQL query, or leave it empty for My Open Issues."),
+				value: this.query,
+			}, token);
+			if (!token.isCancellationRequested && query !== undefined) {
+				this.query = query.trim() || defaultQuery;
+				await this.refresh();
+			}
+		} finally {
+			if (!token.isCancellationRequested) {
+				this.queryPrompt.clear();
+			}
+		}
+	}
+
+	private openIssue(key: string): Promise<void> {
+		return this.run(async token => {
+			this.present(localize('loadingIssue', "Loading {0}\u2026", key));
+			const issue = await this.jira.getIssue(key, token);
+			CancellationToken.throwIfCanceled(token);
+			const content = [
+				localize('status', "Status: {0}", issue.status?.name ?? localize('noStatus', "Not specified")),
+				localize('assignee', "Assignee: {0}", issue.assignee?.displayName ?? localize('unassigned', "Unassigned")),
+				localize('project', "Project: {0}", issue.project?.name ?? localize('noProject', "Not specified")),
+				'', issue.description || localize('noDescription', "No description."),
+			].join('\n');
+			this.present(issueTitle(issue), { label: localize('back', "Back to Results"), run: () => { this.showResults(); this.list.domFocus(); } }, content);
+		}, { label: localize('retry', "Retry"), run: () => this.openIssue(key) });
+	}
+
+	private connectButton(): PaneButton {
+		return { label: localize('connect', "Connect to Jira"), run: () => this.connect() };
+	}
+
+	private connect(): Promise<void> {
+		return this.run(async token => {
+			const site = readJiraConfiguration(this.configurationService);
+			const title = localize('connectSite', "Connect to {0}", site.baseUrl);
+			let cloudAccount: { email: string; scoped: boolean } | undefined;
+			if (site.deployment === 'cloud') {
+				const email = await this.quickInput.input({
+					title, prompt: localize('email', "Enter the Atlassian account email that owns the API token."),
+					validateInput: async value => isJiraAccountEmail(value.trim()) ? undefined : localize('invalidEmail', "Enter your Atlassian account email address."),
+				}, token);
+				if (email === undefined || token.isCancellationRequested) {
+					return;
+				}
+				const kind = await this.quickInput.pick([
+					{ label: localize('scoped', "API Token With Scopes"), scoped: true },
+					{ label: localize('unscoped', "API Token Without Scopes"), scoped: false },
+				], { title, placeHolder: localize('tokenKind', "Select the type of token you created in your Atlassian account.") }, token);
+				if (!kind || token.isCancellationRequested) {
+					return;
+				}
+				cloudAccount = { email: email.trim(), scoped: kind.scoped };
+			}
+			const accessToken = await this.quickInput.input({
+				title,
+				prompt: cloudAccount ? localize('apiToken', "Paste your Atlassian API token, not your password.") : localize('pat', "Enter a Jira Data Center personal access token."),
+				password: true,
+			}, token);
+			CancellationToken.throwIfCanceled(token);
+			if (accessToken !== undefined) {
+				this.present(localize('connecting', "Connecting to {0}\u2026", site.baseUrl));
+				await this.jira.setCredentials(site, cloudAccount ? { ...cloudAccount, apiToken: accessToken } : accessToken, token);
+				CancellationToken.throwIfCanceled(token);
+				this.hasCredentials.set(true);
+				await this.refresh();
+			}
+		}, this.connectButton());
+	}
+
+	disconnect(): Promise<void> {
+		this.queryPrompt.clear();
+		return this.run(async token => {
+			const site = readJiraConfiguration(this.configurationService);
+			this.clearResults();
+			this.hasCredentials.reset();
+			this.present(localize('disconnecting', "Disconnecting from {0}\u2026", site.baseUrl));
+			await this.jira.clearCredentials(site);
+			CancellationToken.throwIfCanceled(token);
+			this.query = defaultQuery;
+			this.present(localize('disconnected', "Disconnected from {0}.", site.baseUrl), this.connectButton());
+		}, { label: localize('retry', "Retry"), run: () => this.disconnect() });
+	}
+}

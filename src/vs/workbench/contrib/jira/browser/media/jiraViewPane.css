@@ -1,0 +1,35 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.jira-pane {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	overflow: auto;
+}
+
+.jira-pane .jira-message,
+.jira-pane .jira-hint,
+.jira-pane .jira-action,
+.jira-pane .jira-details {
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	overflow-wrap: anywhere;
+}
+
+.jira-pane .jira-list {
+	flex: 1;
+	min-height: 0;
+}
+
+.jira-pane .monaco-list-row {
+	padding-inline: var(--vscode-spacing-size120);
+	box-sizing: border-box;
+}
+
+.jira-pane .jira-details {
+	overflow: auto;
+	white-space: pre-wrap;
+	user-select: text;
+}

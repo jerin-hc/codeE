@@ -8,12 +8,18 @@ The Jira tab is a built-in editor workbench view, not an extension or a chat par
 
 1. **Load the contribution.** The [editor workbench entry point](../src/vs/workbench/workbench.common.main.ts) imports [`jira.contribution.ts`](../src/vs/workbench/contrib/jira/browser/jira.contribution.ts). That module registers both the tab and its content.
 2. **Place the tab.** The contribution registers the `workbench.view.jira` container at `ViewContainerLocation.AuxiliaryBar` (the secondary sidebar). Its order is `2`, after [Chat](../src/vs/workbench/contrib/chat/browser/chatParticipant.contribution.ts) at `1`. This is the default layout, not a fixed position.
-3. **Render the pane.** The container hosts one view, `workbench.views.jira`, and merges its header with the container title. `JiraViewPane.shouldShowWelcome()` always returns `true`, so the standard workbench welcome renderer displays the localized placeholder. No custom webview or issue list is involved.
+3. **Render the pane.** The container hosts one view, `workbench.views.jira`, and merges its header with the container title. [`JiraViewPane`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) receives `IJiraService` through dependency injection. Registration does not fetch issues. When the body first becomes visible, the pane requests one page of unresolved issues assigned to the current user.
+
+## Connection and navigation
+
+If the site is missing or invalid, **Open Jira Settings** opens the default profile's user settings. **Connect to Jira** names the target site. For Cloud it asks for the Atlassian account email, whether the API token has scopes, and the token in a masked input. Data Center asks only for a personal access token. The pane passes the credentials to `setCredentials`; the service verifies the account before saving them in secret storage. **Disconnect from Jira**, in the view's More Actions menu when connected, removes the local credential and clears the results. It does not revoke the token at Jira.
+
+The list requests only summary and status in addition to issue identity. **Search Jira Issues** accepts JQL; submitting a blank query restores **My Open Issues**. **Refresh Jira Issues** starts the current query over, and **Load More** appends the next page using the service's continuation. Opening a row calls `getIssue` for read-only details. **Back to Results** returns to the same list without another search.
 
 ## Accessibility
 
-While the pane has focus, **Open Accessibility Help** provides keyboard guidance and returns focus to Jira when dismissed. In screen reader mode, the [`accessibility.verbosity.jira` setting](../src/vs/workbench/contrib/accessibility/browser/accessibilityConfiguration.ts) controls whether the welcome pane also shows a help hint.
+While the pane has focus, **Open Accessibility Help** provides keyboard guidance and **Open Accessible View** reads the currently loaded results or issue details as plain text. Both return focus to Jira when dismissed. In screen reader mode, [`accessibility.verbosity.jira`](../src/vs/workbench/contrib/accessibility/browser/accessibilityConfiguration.ts) controls the help hint.
 
 ## Data boundary
 
-Opening the pane makes no Jira API requests. There is no Jira client, authentication flow, credential storage, issue cache, or connection to agent chat context. The content is local UI text, not the result of an empty issue query.
+The [Jira service](../features/architeture-jira.md) owns networking, deployment differences, and secret storage. The pane keeps the query, loaded issues, and continuation in memory. Changing sites clears that state and cancels outstanding requests. Issue descriptions are rendered as text, not HTML or Markdown. Neither issues nor tokens are sent to Chat.

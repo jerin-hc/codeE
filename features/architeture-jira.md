@@ -2,7 +2,7 @@
 
 # Jira service: architecture and usage
 
-`IJiraService` lets VS Code workbench services search Jira with JQL and fetch an issue by key. It is an internal, read-only integration for Jira Cloud and Jira Data Center, not an extension API. There is no Jira sign-in command or UI: configure the site in user settings, then provision credentials from workbench code before the first read.
+`IJiraService` lets VS Code workbench services search Jira with JQL and fetch an issue by key. It is an internal, read-only integration for Jira Cloud and Jira Data Center, not an extension API. The built-in [Jira pane](../docs/jira-architecture.md) is a consumer: configure the site in user settings, then use **Connect to Jira** in the pane or provision credentials from trusted workbench code.
 
 ## Architecture
 
@@ -24,19 +24,19 @@ Workbench consumer
 
 | Deployment | API base | Search | Account and individual issue |
 | --- | --- | --- | --- |
-| Cloud | `https://api.atlassian.com/ex/jira/{cloudId}/rest/api/3` | `POST /search/jql`, using a page token | `GET /myself`, `GET /issue/{key}` |
+| Cloud, scoped API token | `https://api.atlassian.com/ex/jira/{cloudId}/rest/api/3` | `POST /search/jql`, using a page token | `GET /myself`, `GET /issue/{key}` |
+| Cloud, unscoped API token | `{jira.baseUrl}/rest/api/3` | `POST /search/jql`, using a page token | `GET /myself`, `GET /issue/{key}` |
 | Data Center | `{jira.baseUrl}/rest/api/2` | `POST /search`, using an offset | `GET /myself`, `GET /issue/{key}` |
 
-Requests run in the **local workbench**, not on the remote workspace host. The site must be reachable from the client. The web workbench is subject to browser CORS rules; it does not proxy a failed request through a remote agent. Requests do not follow redirects or send browser cookies.
+Requests run locally, not on the remote workspace host. On desktop, Cloud API-token requests run in the local shared process so they do not depend on browser CORS. The [Cloud transport](../src/vs/platform/jira/common/jiraRequest.ts) limits requests to Jira Cloud tenant discovery and read APIs. The web workbench is subject to browser CORS rules; if the site blocks the request, use the desktop app. Requests do not follow redirects or send browser cookies.
 
 ## Configure the site
 
-1. In the **default profile's user `settings.json`**, add the Jira site and deployment. These are application settings; do not put them in the repository's `.vscode/settings.json`.
+1. In the **default profile's user `settings.json`**, add the Jira site. Cloud is the default deployment. This is an application setting; do not put it in the repository's `.vscode/settings.json`.
 
    ```json
    {
-     "jira.baseUrl": "https://example.atlassian.net",
-     "jira.deployment": "cloud"
+     "jira.baseUrl": "https://example.atlassian.net"
    }
    ```
 
@@ -45,13 +45,15 @@ Requests run in the **local workbench**, not on the remote workspace host. The s
 
 ## Provision credentials
 
-For **Cloud**, obtain an [Atlassian OAuth 2.0 access token](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) authorized to read the current user and issues for the configured site. The service uses Atlassian's accessible-resources endpoint to find the site's Cloud ID. An email and Basic-auth API token are not supported. For **Data Center**, use a [personal access token](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html) for an account that can browse the intended projects.
+For **Cloud**, create an [Atlassian account API token](https://id.atlassian.com/manage-profile/security/api-tokens). Prefer a scoped token with permission to read the current user and Jira issues. In **Connect to Jira**, enter the email of the account that created the token. Choose **API Token With Scopes** if you selected scopes when you created it, or **API Token Without Scopes** otherwise. For scoped tokens the client looks up the Cloud ID at `/_edge/tenant_info` without credentials. It does not try the token against a different endpoint if verification fails. For **Data Center**, use a [personal access token](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html) for an account that can browse the intended projects; no email is needed.
 
-From trusted provisioning code with an injected `IJiraService`, pass the token value in memory, **without** a `Bearer ` prefix. Never put it in `settings.json`, source code, or logs:
+Check the displayed site and paste the token, without a prefix, in the masked prompt. The pane opens **My Open Issues** once connected. Never put credentials in `settings.json`, source code, or logs. Existing provisioned OAuth credentials remain usable; the pane does not acquire or renew OAuth tokens.
+
+Alternatively, pass the token value in memory from trusted provisioning code with an injected `IJiraService`:
 
 ```typescript
-async function provisionJira(jira: IJiraService, site: JiraSite, accessToken: string, token: CancellationToken): Promise<void> {
-	await jira.setCredentials(site, accessToken, token);
+async function provisionCloud(jira: IJiraService, site: JiraSite, email: string, apiToken: string, scoped: boolean, token: CancellationToken): Promise<void> {
+	await jira.setCredentials(site, { email, apiToken, scoped }, token);
 }
 ```
 

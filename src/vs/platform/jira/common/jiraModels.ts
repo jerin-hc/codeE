@@ -8,6 +8,16 @@ export interface JiraSite {
 	readonly baseUrl: string;
 }
 
+export interface JiraCloudApiToken {
+	readonly email: string;
+	readonly apiToken: string;
+	readonly scoped: boolean;
+}
+
+export function isJiraAccountEmail(value: unknown): value is string {
+	return typeof value === 'string' && !/[\s:]/.test(value) && /^[^@]+@[^@]+$/.test(value);
+}
+
 export interface JiraUser {
 	/** Cloud account ID or Data Center user key. */
 	readonly id: string;

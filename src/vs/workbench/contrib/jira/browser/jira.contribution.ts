@@ -7,28 +7,24 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
-import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
+import { MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { ViewPane } from '../../../browser/parts/views/viewPane.js';
+import { ViewAction } from '../../../browser/parts/views/viewPane.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { Extensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation, WindowEnablement } from '../../../common/views.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import '../common/jira.contribution.js';
+import { jiraHasCredentials, JiraViewPane } from './jiraViewPane.js';
 
 const containerId = 'workbench.view.jira';
 const viewId = 'workbench.views.jira';
 const title = localize2('jira', "Jira");
 const icon = registerIcon('jira-view-icon', Codicon.issues, localize('jiraViewIcon', "View icon for Jira."));
-
-class JiraViewPane extends ViewPane {
-	override shouldShowWelcome(): boolean {
-		return true;
-	}
-}
 
 const container = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry).registerViewContainer({
 	id: containerId,
@@ -50,12 +46,22 @@ viewsRegistry.registerViews([{
 	windowEnablement: WindowEnablement.Editor,
 	ctorDescriptor: new SyncDescriptor(JiraViewPane),
 }], container);
-viewsRegistry.registerViewWelcomeContent(viewId, { content: localize('jira.placeholder', "Jira integration is not available yet.") });
-viewsRegistry.registerViewWelcomeContent(viewId, {
-	content: localize('jira.helpHint', "For keyboard navigation, run Open Accessibility Help from the Command Palette."),
-	when: ContextKeyExpr.and(CONTEXT_ACCESSIBILITY_MODE_ENABLED, ContextKeyExpr.has(`config.${AccessibilityVerbositySettingId.Jira}`)),
-	order: 10,
-});
+
+const whenProvisioned = ContextKeyExpr.and(ContextKeyExpr.equals('view', viewId), jiraHasCredentials);
+for (const action of [
+	{ id: 'jira.search', title: localize2('jira.search', "Search Jira Issues..."), icon: Codicon.search, group: 'navigation', order: 1, run: (view: JiraViewPane) => view.search() },
+	{ id: 'jira.refresh', title: localize2('jira.refresh', "Refresh Jira Issues"), icon: Codicon.refresh, group: 'navigation', order: 2, run: (view: JiraViewPane) => view.refresh() },
+	{ id: 'jira.disconnect', title: localize2('jira.disconnect', "Disconnect from Jira"), icon: Codicon.signOut, group: '4_manage', order: 1, run: (view: JiraViewPane) => view.disconnect() },
+]) {
+	registerAction2(class extends ViewAction<JiraViewPane> {
+		constructor() {
+			super({ id: action.id, title: action.title, icon: action.icon, viewId, menu: { id: MenuId.ViewTitle, when: whenProvisioned, group: action.group, order: action.order } });
+		}
+		runInView(_accessor: ServicesAccessor, view: JiraViewPane) {
+			return action.run(view);
+		}
+	});
+}
 
 AccessibleViewRegistry.register({
 	name: 'jira',
@@ -67,9 +73,23 @@ AccessibleViewRegistry.register({
 		return new AccessibleContentProvider(
 			AccessibleViewProviderId.Jira,
 			{ type: AccessibleViewType.Help },
-			() => localize('jira.accessibilityHelp', "You are in the Jira placeholder. To return to the editor, use Focus First Editor Group{0}.", '<keybinding:workbench.action.focusFirstEditorGroup>'),
+			() => localize('jira.accessibilityHelp', "Use the arrow keys to navigate Jira issues. Press Enter to open an issue, then use Back to Results to return to the list. Use the view toolbar to search with JQL or refresh results. To return to the editor, use Focus First Editor Group{0}.", '<keybinding:workbench.action.focusFirstEditorGroup>'),
 			() => viewsService.getViewWithId(viewId)?.focus(),
 			AccessibilityVerbositySettingId.Jira,
 		);
+	},
+});
+
+AccessibleViewRegistry.register({
+	name: 'jira',
+	type: AccessibleViewType.View,
+	priority: 100,
+	when: ContextKeyExpr.equals('view', viewId),
+	getProvider(accessor) {
+		const view = accessor.get(IViewsService).getActiveViewWithId<JiraViewPane>(viewId);
+		if (view?.isBodyVisible()) {
+			return new AccessibleContentProvider(AccessibleViewProviderId.Jira, { type: AccessibleViewType.View }, () => view.getAccessibleContent(), () => view.focus(), AccessibilityVerbositySettingId.Jira);
+		}
+		return undefined;
 	},
 });

@@ -6,14 +6,14 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { localize } from '../../../nls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import { JiraIssue, JiraSearchRequest, JiraSearchResult, JiraSite, JiraUser } from './jiraModels.js';
+import { JiraCloudApiToken, JiraIssue, JiraSearchRequest, JiraSearchResult, JiraSite, JiraUser } from './jiraModels.js';
 
 export const IJiraService = createDecorator<IJiraService>('jiraService');
 
 export interface IJiraService {
 	readonly _serviceBrand: undefined;
-	/** Verify an existing Cloud OAuth access token or Data Center PAT and select its account for this site. */
-	setCredentials(site: JiraSite, accessToken: string, token?: CancellationToken): Promise<void>;
+	/** Verify a Cloud email/API token pair or an existing bearer token before selecting its account. */
+	setCredentials(site: JiraSite, credentials: JiraCloudApiToken | string, token?: CancellationToken): Promise<void>;
 	clearCredentials(site: JiraSite): Promise<void>;
 	validateConnection(token?: CancellationToken): Promise<JiraUser>;
 	getIssues(request: JiraSearchRequest, token?: CancellationToken): Promise<JiraSearchResult>;
@@ -22,6 +22,7 @@ export interface IJiraService {
 
 const errorMessages = {
 	configuration: localize('jira.configuration', "Configure a valid HTTPS Jira site, deployment, timeout, and page size."),
+	cloudSite: localize('jira.cloudSite', "Set jira.baseUrl to your Jira Cloud site root, for example https://your-team.atlassian.net."),
 	credentials: localize('jira.credentials', "No valid credentials are available for this Jira site. Provision credentials again."),
 	secretStorage: localize('jira.secretStorage', "Jira credentials could not be accessed in secret storage."),
 	authentication: localize('jira.authentication', "Jira rejected the credentials. Provision credentials again."),

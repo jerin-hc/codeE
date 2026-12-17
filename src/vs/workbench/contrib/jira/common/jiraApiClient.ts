@@ -3,64 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout } from '../../../../base/common/async.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { hashAsync } from '../../../../base/common/hash.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isObject, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
-import { createCancellableFetch } from '../../../../base/parts/request/common/fetch.js';
-import { parseRetryAfter } from '../../../../platform/github/common/client/headers.js';
-import { parseResponseJson, readBoundedResponse } from '../../../../platform/github/common/responseReader.js';
 import { JiraError } from '../../../../platform/jira/common/jira.js';
 import { JiraConfiguration, maxJiraPageSize } from '../../../../platform/jira/common/jiraConfiguration.js';
 import { JiraIssue, JiraSearchRequest, JiraSearchResult, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
+import { IJiraCloudRequestService, isJiraCloudSite, requestJiraJson } from '../../../../platform/jira/common/jiraRequest.js';
 
-const request = createCancellableFetch((input, init) => globalThis.fetch(input, init));
-const maxResponseBytes = 8 * 1024 * 1024;
 const cloudGateway = 'https://api.atlassian.com';
 const defaultFields = ['summary', 'status', 'assignee', 'issueType', 'project', 'description'] as const;
-
-async function requestJson(url: string, accessToken: string, timeoutMs: number, token: CancellationToken, body?: object): Promise<unknown> {
-	CancellationToken.throwIfCanceled(token);
-	const lifetime = new DisposableStore();
-	const source = lifetime.add(new CancellationTokenSource(token));
-	disposableTimeout(() => source.cancel(), timeoutMs, lifetime);
-	try {
-		const response = await request(url, {
-			method: body ? 'POST' : 'GET',
-			headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}`, ...(body && { 'Content-Type': 'application/json' }) },
-			body: body ? JSON.stringify(body) : undefined,
-			redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
-		}, source.token, lifetime);
-		if (!response.ok) {
-			const status = response.status;
-			switch (status) {
-				case 400: throw new JiraError(body ? 'invalidSearch' : 'http', status);
-				case 401: throw new JiraError('authentication', status);
-				case 403: throw new JiraError('permission', status);
-				case 404: throw new JiraError('notFound', status);
-				case 408: case 504: throw new JiraError('timeout', status);
-				case 429: throw new JiraError('rateLimited', status, parseRetryAfter(response.headers.get('Retry-After'), Date.now()));
-				default: throw new JiraError(status >= 500 ? 'server' : 'http', status);
-			}
-		}
-		const { bytes, truncated } = await readBoundedResponse(response, maxResponseBytes, source.token);
-		if (truncated) {
-			throw new JiraError('invalidResponse');
-		}
-		return parseResponseJson(new TextDecoder().decode(bytes), () => new JiraError('invalidResponse'));
-	} catch (error) {
-		CancellationToken.throwIfCanceled(token);
-		if (source.token.isCancellationRequested) {
-			throw new JiraError('timeout');
-		}
-		throw error instanceof JiraError ? error : new JiraError('network');
-	} finally {
-		source.cancel();
-		lifetime.dispose();
-	}
-}
 
 function record(value: unknown): Record<string, unknown> {
 	if (!isObject(value)) {
@@ -156,19 +109,42 @@ function wireField(field: typeof defaultFields[number]): string {
 export class JiraApiClient {
 	private readonly apiBase: string;
 
-	constructor(private readonly config: JiraConfiguration, private readonly accessToken: string, cloudId?: string) {
+	constructor(private readonly config: JiraConfiguration, private readonly authorization: string, cloudId?: string, private readonly cloudRequest?: IJiraCloudRequestService) {
 		if (config.deployment === 'cloud') {
-			if (!cloudId || !isUUID(cloudId)) {
+			if (cloudId === undefined && cloudRequest) {
+				this.apiBase = `${config.baseUrl}/rest/api/3`;
+			} else if (cloudId && isUUID(cloudId)) {
+				this.apiBase = `${cloudGateway}/ex/jira/${cloudId}/rest/api/3`;
+			} else {
 				throw new JiraError('credentials');
 			}
-			this.apiBase = `${cloudGateway}/ex/jira/${cloudId}/rest/api/3`;
 		} else {
 			this.apiBase = `${config.baseUrl}/rest/api/2`;
 		}
 	}
 
+	private request(url: string, token: CancellationToken, body?: object): Promise<unknown> {
+		const options = { url, authorization: this.authorization, timeoutMs: this.config.requestTimeoutMs, body };
+		return this.cloudRequest ? this.cloudRequest.request(options, token) : requestJiraJson(options, token);
+	}
+
+	static async apiTokenCloudId(config: JiraConfiguration, scoped: boolean, transport: IJiraCloudRequestService, token: CancellationToken): Promise<string | undefined> {
+		const site = new URL(config.baseUrl);
+		if (!isJiraCloudSite(site) || site.pathname !== '/') {
+			throw new JiraError('cloudSite');
+		}
+		if (!scoped) {
+			return undefined;
+		}
+		const info = record(await transport.request({ url: `${site.origin}/_edge/tenant_info`, timeoutMs: config.requestTimeoutMs }, token));
+		if (typeof info.cloudId !== 'string' || !isUUID(info.cloudId)) {
+			throw new JiraError('invalidResponse');
+		}
+		return info.cloudId;
+	}
+
 	static async resolveCloudId(config: JiraConfiguration, accessToken: string, token: CancellationToken): Promise<string> {
-		const resources = await requestJson(`${cloudGateway}/oauth/token/accessible-resources`, accessToken, config.requestTimeoutMs, token);
+		const resources = await requestJiraJson({ url: `${cloudGateway}/oauth/token/accessible-resources`, authorization: `Bearer ${accessToken}`, timeoutMs: config.requestTimeoutMs }, token);
 		if (!Array.isArray(resources)) {
 			throw new JiraError('invalidResponse');
 		}
@@ -185,7 +161,7 @@ export class JiraApiClient {
 	}
 
 	async getCurrentUser(token: CancellationToken): Promise<JiraUser> {
-		return user(await requestJson(`${this.apiBase}/myself`, this.accessToken, this.config.requestTimeoutMs, token), this.config.deployment);
+		return user(await this.request(`${this.apiBase}/myself`, token), this.config.deployment);
 	}
 
 	async getIssue(key: string, token: CancellationToken): Promise<JiraIssue> {
@@ -194,7 +170,7 @@ export class JiraApiClient {
 		}
 		const url = new URL(`${this.apiBase}/issue/${encodeURIComponent(key)}`);
 		url.searchParams.set('fields', defaultFields.map(wireField).join(','));
-		return issue(await requestJson(url.href, this.accessToken, this.config.requestTimeoutMs, token), this.config.deployment);
+		return issue(await this.request(url.href, token), this.config.deployment);
 	}
 
 	async getIssues(search: JiraSearchRequest, accountId: string, token: CancellationToken): Promise<JiraSearchResult> {
@@ -213,7 +189,7 @@ export class JiraApiClient {
 		if (!cloud && cursor !== undefined && (!/^\d+$/.test(cursor) || !Number.isSafeInteger(startAt))) {
 			throw new JiraError('invalidSearch');
 		}
-		const data = record(await requestJson(`${this.apiBase}/${cloud ? 'search/jql' : 'search'}`, this.accessToken, this.config.requestTimeoutMs, token, {
+		const data = record(await this.request(`${this.apiBase}/${cloud ? 'search/jql' : 'search'}`, token, {
 			jql: search.jql, fields, maxResults, ...(cloud ? { nextPageToken: cursor } : { startAt }),
 		}));
 		if (!Array.isArray(data.issues)) {
