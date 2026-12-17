@@ -11,6 +11,7 @@ import { parseRetryAfter } from '../../github/common/client/headers.js';
 import { parseResponseJson, readBoundedResponse } from '../../github/common/responseReader.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { JiraError } from './jira.js';
+import { isJiraIssueIdOrKey } from './jiraModels.js';
 
 export interface JiraRequest {
 	readonly url: string;
@@ -36,7 +37,11 @@ export async function requestJiraJson({ url, authorization, timeoutMs, body }: J
 		if (!response.ok) {
 			const status = response.status;
 			switch (status) {
-				case 400: throw new JiraError(body ? 'invalidSearch' : 'http', status);
+				case 400:
+					if (body && new URL(url).pathname.endsWith('/comment')) {
+						throw new JiraError('invalidComment', status);
+					}
+					throw new JiraError(body ? 'invalidSearch' : 'http', status);
 				case 401: throw new JiraError('authentication', status);
 				case 403: throw new JiraError('permission', status);
 				case 404: throw new JiraError('notFound', status);
@@ -76,6 +81,8 @@ export function isJiraCloudSite(url: URL): boolean {
 export class JiraCloudRequestService implements IJiraCloudRequestService {
 	declare readonly _serviceBrand: undefined;
 
+	constructor(private readonly sendRequest = requestJiraJson) { }
+
 	async request(options: JiraRequest, token: CancellationToken): Promise<unknown> {
 		const url = URL.parse(options.url);
 		if (!url || url.username || url.password || url.hash || !Number.isInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 120_000) {
@@ -87,9 +94,11 @@ export class JiraCloudRequestService implements IJiraCloudRequestService {
 		const apiPath = site ? url.pathname : gatewayPath ?? '';
 		const issueRead = !options.body && /^\/rest\/api\/3\/(?:myself|issue\/[a-z][a-z0-9_]*-[1-9]\d*)$/i.test(apiPath);
 		const search = !!options.body && apiPath === '/rest/api/3/search/jql';
-		if (!discovery && !(options.authorization?.startsWith('Basic ') && (issueRead || search))) {
+		const commentTarget = /^\/rest\/api\/3\/issue\/(?<idOrKey>[^/]+)\/comment$/.exec(apiPath)?.groups?.idOrKey;
+		const addComment = !!options.body && !url.search && !!commentTarget && isJiraIssueIdOrKey(commentTarget);
+		if (!discovery && !(options.authorization?.startsWith('Basic ') && (issueRead || search || addComment))) {
 			throw new JiraError('cloudSite');
 		}
-		return requestJiraJson(options, token);
+		return this.sendRequest(options, token);
 	}
 }

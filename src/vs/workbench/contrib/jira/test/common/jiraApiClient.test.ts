@@ -8,7 +8,68 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { JiraError } from '../../../../../platform/jira/common/jira.js';
 import { JiraConfiguration } from '../../../../../platform/jira/common/jiraConfiguration.js';
+import { JiraCloudRequestService } from '../../../../../platform/jira/common/jiraRequest.js';
 import { JiraApiClient } from '../../common/jiraApiClient.js';
+
+suite('JiraApiClient comments', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const config: JiraConfiguration = { deployment: 'cloud', baseUrl: 'https://example.atlassian.net', pageSize: 50, requestTimeoutMs: 1000 };
+	const cloudId = '12345678-1234-1234-1234-123456789abc';
+	const comment = ' First line\r\n\r\n<last line> ';
+
+	for (const scoped of [false, true]) {
+		test(`posts a multiline Cloud comment with a ${scoped ? 'scoped' : 'site'} token`, async () => {
+			const base = scoped ? `https://api.atlassian.com/ex/jira/${cloudId}` : config.baseUrl;
+			const target = scoped ? 'DEMO-123' : '10042';
+			const transport = new JiraCloudRequestService(async ({ url, body }) => {
+				assert.deepStrictEqual({ url, body }, {
+					url: `${base}/rest/api/3/issue/${target}/comment`,
+					body: { body: { type: 'doc', version: 1, content: [
+						{ type: 'paragraph', content: [{ type: 'text', text: ' First line' }] },
+						{ type: 'paragraph', content: [] },
+						{ type: 'paragraph', content: [{ type: 'text', text: '<last line> ' }] },
+					] } },
+				});
+				return { id: '20001' };
+			});
+			const client = new JiraApiClient(config, 'Basic test', scoped ? cloudId : undefined, transport);
+			assert.strictEqual(await client.addComment(target, comment, CancellationToken.None), '20001');
+		});
+	}
+
+	test('posts the original text to a Data Center installation', async () => {
+		const client = new JiraApiClient({ ...config, deployment: 'dataCenter', baseUrl: 'https://jira.example.org/jira' }, 'Bearer test', undefined, {
+			_serviceBrand: undefined,
+			request: async ({ url, body }) => {
+				assert.deepStrictEqual({ url, body }, { url: 'https://jira.example.org/jira/rest/api/2/issue/10042/comment', body: { body: comment } });
+				return { id: '20002' };
+			},
+		});
+		assert.strictEqual(await client.addComment('10042', comment, CancellationToken.None), '20002');
+	});
+
+	test('rejects invalid targets and blank comments without making a request', async () => {
+		const transport = new JiraCloudRequestService(() => assert.fail('Unexpected request'));
+		const client = new JiraApiClient(config, 'Basic test', undefined, transport);
+		await assert.rejects(client.addComment('DEMO-1/comment', comment, CancellationToken.None), { code: 'invalidIssueIdOrKey' });
+		await assert.rejects(client.addComment('DEMO-1', ' \r\n\t', CancellationToken.None), { code: 'invalidComment' });
+	});
+
+	test('requires a comment ID in the creation response', async () => {
+		const client = new JiraApiClient(config, 'Basic test', undefined, new JiraCloudRequestService(async () => ({})));
+		await assert.rejects(client.addComment('DEMO-1', comment, CancellationToken.None), { code: 'invalidResponse' });
+	});
+
+	test('does not allow other issue writes through the Cloud transport', async () => {
+		const transport = new JiraCloudRequestService(() => assert.fail('Unexpected request'));
+		for (const path of ['DEMO-1', 'DEMO-1/transitions', 'DEMO-1/comment/42', 'DEMO-1/comment?expand=renderedBody', 'not-an-id/comment']) {
+			await assert.rejects(transport.request({
+				url: `${config.baseUrl}/rest/api/3/issue/${path}`, authorization: 'Basic test', timeoutMs: 1000, body: { body: comment },
+			}, CancellationToken.None), { code: 'cloudSite' });
+		}
+	});
+});
 
 suite('JiraApiClient development status', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

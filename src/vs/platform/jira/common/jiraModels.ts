@@ -18,6 +18,14 @@ export function isJiraAccountEmail(value: unknown): value is string {
 	return typeof value === 'string' && !/[\s:]/.test(value) && /^[^@]+@[^@]+$/.test(value);
 }
 
+export function isJiraIssueKey(value: string): boolean {
+	return /^[a-z][a-z0-9_]*-[1-9]\d*$/i.test(value);
+}
+
+export function isJiraIssueIdOrKey(value: string): boolean {
+	return isJiraIssueKey(value) || /^[1-9]\d*$/.test(value);
+}
+
 export interface JiraUser {
 	/** Cloud account ID or Data Center user key. */
 	readonly id: string;
@@ -27,6 +35,8 @@ export interface JiraUser {
 export interface JiraStatus {
 	readonly id: string;
 	readonly name: string;
+	/** Jira status category key, such as `new`, `indeterminate`, or `done`. */
+	readonly category?: string;
 }
 
 export interface JiraIssueType {

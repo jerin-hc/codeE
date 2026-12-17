@@ -2,7 +2,7 @@
 
 # Jira service: architecture and usage
 
-The **Jira** tab in the editor's secondary sidebar lets you search issues with JQL and read issue details without leaving the workbench. To get started, [configure the site](#configure-the-site), then [connect from the Jira pane](#connect-from-the-jira-pane). The pane uses `IJiraService`, an internal, read-only workbench service for Jira Cloud and Jira Data Center, not an extension API.
+The **Jira** tab in the editor's secondary sidebar lets you search issues with JQL and read issue details without leaving the workbench. To get started, [configure the site](#configure-the-site), then [connect from the Jira pane](#connect-from-the-jira-pane). The pane uses `IJiraService`, an internal workbench service for Jira Cloud and Jira Data Center, not an extension API. The pane remains read-only; workbench code can also [post a comment by issue ID or key](#post-a-comment).
 
 ## Architecture
 
@@ -30,7 +30,7 @@ Workbench consumer
 | Cloud, unscoped API token | `{jira.baseUrl}/rest/api/3` | `POST /search/jql`, using a page token | `GET /myself`, `GET /issue/{key}` |
 | Data Center | `{jira.baseUrl}/rest/api/2` | `POST /search`, using an offset | `GET /myself`, `GET /issue/{key}` |
 
-Requests run locally, not on the remote workspace host. On desktop, Cloud API-token requests run in the local shared process so they do not depend on browser CORS. The [Cloud transport](../src/vs/platform/jira/common/jiraRequest.ts) limits requests to Jira Cloud tenant discovery and read APIs. The web workbench is subject to browser CORS rules; if the site blocks the request, use the desktop app. Requests do not follow redirects or send browser cookies.
+Requests run locally, not on the remote workspace host. On desktop, Cloud API-token requests run in the local shared process so they do not depend on browser CORS. The [Cloud transport](../src/vs/platform/jira/common/jiraRequest.ts) limits requests to tenant discovery, account and issue reads, search, and `POST /issue/{idOrKey}/comment`. The web workbench is subject to browser CORS rules; if the site blocks the request, use the desktop app. Requests do not follow redirects or send browser cookies.
 
 ## Configure the site
 
@@ -115,3 +115,15 @@ To fetch one issue, call `getIssue('DEMO-123', token)`. For a single search page
 Every `JiraIssue` has an `id` and `key`. The selectable fields are `summary`, `created` (Unix time in milliseconds), `description`, `status`, `assignee`, `issueType`, and `project`. Treat them as optional: a field may not have been requested, or the issue may have no value for it. Descriptions are plain text, including those converted from Atlassian Document Format.
 
 **Failures:** Branch on `JiraError.code`, not the localized message. `credentials` means no usable credential is stored; `authentication` means the credential was rejected or the account no longer matches. `permission` means access was denied, while `notFound` can mean missing **or** not visible. A `rateLimited` error may include `retryAfterSeconds`; the client does not retry automatically. Pass the caller's `CancellationToken` through searches and lookups: cancellation propagates as a VS Code cancellation error, distinct from a Jira `timeout`.
+
+### Post a comment
+
+```typescript
+const commentId = await jira.addComment('DEMO-123', 'Ready for review.', token);
+```
+
+In editor Chat, the built-in **Add Jira Comment** tool (`#jira/jiraAddComment`) uses the same service and credentials. After connecting Jira, ask in Agent mode: `Post "Ready for review." to Jira issue DEMO-123.` The confirmation shows the configured site, issue, and exact comment. On success the tool returns only the new comment ID; it never asks for a token in Chat.
+
+Pass either an issue key or a numeric issue ID as a string (for example, `'10042'`). The service returns the created comment's ID. It accepts non-blank text, preserves line breaks, and sends an Atlassian Document Format body to Cloud or a string to Data Center.
+
+The connected account needs permission to browse the issue and add comments. A scoped Cloud token also needs permission to write comments. Read-only credentials still work for searches and lookups. If a submission times out or is cancelled after dispatch, check the issue before retrying to avoid posting twice.

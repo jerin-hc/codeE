@@ -59,7 +59,7 @@ suite('JiraViewPane', () => {
 		return result;
 	}
 
-	test('loads assigned workflow cards across pages but leaves custom searches unfiltered and paged', async () => {
+	test('loads assigned cards across pages and leaves custom searches paged', async () => {
 		const requests: JiraSearchRequest[] = [];
 		const customQuery = 'project = DEMO ORDER BY priority';
 		const { pane, host } = await openPane(async request => {
@@ -71,7 +71,7 @@ suite('JiraViewPane', () => {
 			};
 		}, customQuery);
 		const cards = () => Array.from(host.querySelectorAll('.jira-issue-card'), card => card.getAttribute('aria-label')?.split(',')[0]);
-		assert.deepStrictEqual(cards(), ['ToDo', 'In Progress', 'Paused', 'In-Review']);
+		assert.deepStrictEqual(cards(), ['Blocked', 'ToDo', 'In Progress', 'Paused', 'In-Review']);
 		assert.match(pane.getAccessibleContent(), /Paused, Paused .*Created/);
 		assert.match(requests[0].jql, /assignee = currentUser\(\).*ORDER BY created DESC/);
 		assert.deepStrictEqual(requests.map(request => request.continuation), [undefined, 'next']);
@@ -82,11 +82,12 @@ suite('JiraViewPane', () => {
 		});
 	});
 
-	test('places issue-type icons before card titles and includes the Jira type in accessible labels', async () => {
+	test('places status category icons before card titles and includes the Jira type in accessible labels', async () => {
 		const types = ['Task', 'Sub-task', 'Story', 'Design step', 'Request'];
+		const categories = ['new', 'indeterminate', 'done', undefined, 'unknown'];
 		const { host, pane } = await openPane(async request => ({
 			issues: types.map((name, i) => ({
-				id: String(i), key: `DEMO-${i + 1}`, summary: 'Example', status: { id: '1', name: 'To Do' },
+				id: String(i), key: `DEMO-${i + 1}`, summary: 'Example', status: { id: '1', name: 'To Do', category: categories[i] },
 				issueType: request.fields?.includes('issueType') ? { id: String(i), name, subtask: name === 'Design step' } : undefined,
 			})),
 		}));
@@ -103,7 +104,7 @@ suite('JiraViewPane', () => {
 				fontSize: mainWindow.getComputedStyle(title).fontSize,
 			};
 		});
-		assert.deepStrictEqual(cards, ['codicon-tasklist', 'codicon-type-hierarchy-sub', 'codicon-bookmark', 'codicon-type-hierarchy-sub', 'codicon-issues']
+		assert.deepStrictEqual(cards, ['codicon-circle-outline', 'codicon-play', 'codicon-pass-filled', 'codicon-issues', 'codicon-issues']
 			.map(icon => ({ icon, beforeTitle: true, fontSize: '12px' })));
 		assert.match(pane.getAccessibleContent(), /DEMO-4: Example, Design step, To Do/);
 	});
@@ -190,7 +191,7 @@ suite('JiraViewPane', () => {
 
 	test('keeps status borders visible and removes the glow in high contrast', async () => {
 		const { host } = await openPane(async () => ({
-			issues: [{ id: '1', key: 'DEMO-1', status: { id: '2', name: 'In Progress' } }],
+			issues: [{ id: '1', key: 'DEMO-1', status: { id: '2', name: 'In Review', category: 'indeterminate' } }],
 		}));
 		const card = host.querySelector<HTMLElement>('.jira-issue-card')!;
 		host.style.setProperty('--vscode-strokeThickness', '1px');

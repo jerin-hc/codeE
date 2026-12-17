@@ -120,6 +120,11 @@ export class JiraService implements IJiraService {
 		return client.getIssue(issueKey, token);
 	}
 
+	async addComment(issueIdOrKey: string, comment: string, token = CancellationToken.None): Promise<string> {
+		const { client } = await this.connection(token);
+		return client.addComment(issueIdOrKey, comment, token);
+	}
+
 	async getDevelopmentStatus(issueKeys: readonly string[], token = CancellationToken.None): Promise<ReadonlyMap<string, JiraDevelopmentStatus>> {
 		const { client, accountId } = await this.connection(token);
 		return client.getDevelopmentStatus(issueKeys, accountId, token);

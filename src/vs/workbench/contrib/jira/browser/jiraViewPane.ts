@@ -40,29 +40,17 @@ const defaultQuery = 'assignee = currentUser() AND statusCategory != Done ORDER 
 const createdDateFormat = safeIntl.DateTimeFormat(regionalLocale, { dateStyle: 'medium' });
 export const jiraHasCredentials = new RawContextKey<boolean>('jiraHasCredentials', false);
 
-function cardBorder(id: string, neon: string, description: string): string {
-	return asCssVariable(registerColor(id, { dark: neon, light: neon, hcDark: contrastBorder, hcLight: contrastBorder }, description));
+function cardBorder(id: string, dark: string, light: string, description: string): string {
+	return asCssVariable(registerColor(id, { dark, light, hcDark: contrastBorder, hcLight: contrastBorder }, description));
 }
 
-const otherBorder = cardBorder('jira.issueBorder', '#FF10F0', localize('issueBorder', "Card border for Jira issues without a workflow-specific color."));
-const workflowStatuses = new Map([
-	['todo', cardBorder('jira.toDoBorder', '#1F51FF', localize('toDoBorder', "Card border for To Do Jira issues."))],
-	['inprogress', cardBorder('jira.inProgressBorder', '#00FFFF', localize('inProgressBorder', "Card border for In Progress Jira issues."))],
-	['paused', cardBorder('jira.pausedBorder', '#FF5F1F', localize('pausedBorder', "Card border for Paused Jira issues."))],
-	['inreview', cardBorder('jira.inReviewBorder', '#BC13FE', localize('inReviewBorder', "Card border for In Review Jira issues."))],
+/** Colors follow Jira's status category colors (blue-gray, yellow, green); the keys are Jira's status category keys. */
+const otherStatus = { border: cardBorder('jira.issueBorder', '#6B778C', '#6B778C', localize('issueBorder', "Card border for Jira issues without a status category.")), icon: Codicon.issues };
+const statusCategories = new Map([
+	['new', { border: cardBorder('jira.toDoBorder', '#97A0AF', '#42526E', localize('toDoBorder', "Card border for Jira issues in the To Do status category.")), icon: Codicon.circleOutline }],
+	['indeterminate', { border: cardBorder('jira.inProgressBorder', '#FFC400', '#FF991F', localize('inProgressBorder', "Card border for Jira issues in the In Progress status category.")), icon: Codicon.play }],
+	['done', { border: cardBorder('jira.doneBorder', '#36B37E', '#00875A', localize('doneBorder', "Card border for Jira issues in the Done status category.")), icon: Codicon.passFilled }],
 ]);
-
-const issueTypeIcons = new Map([
-	['task', Codicon.tasklist],
-	['subtask', Codicon.typeHierarchySub],
-	['story', Codicon.bookmark],
-	['bug', Codicon.bug],
-	['epic', Codicon.zap],
-]);
-
-function jiraNameKey(name: string | undefined): string {
-	return name?.toLowerCase().replace(/[\s-]/g, '') ?? '';
-}
 
 function issueTitle(issue: JiraIssue): string {
 	return issue.summary ? localize('issueTitle', "{0}: {1}", issue.key, issue.summary) : issue.key;
@@ -123,9 +111,9 @@ const issueRenderer: IListRenderer<JiraCard, IconLabel> = {
 	templateId: 'jiraIssue',
 	renderTemplate: container => new IconLabel(container),
 	renderElement: (issue, _index, label) => {
-		const iconPath = issue.issueType?.subtask ? Codicon.typeHierarchySub : issueTypeIcons.get(jiraNameKey(issue.issueType?.name)) ?? Codicon.issues;
-		label.setLabel(issueTitle(issue), developmentLabel(issue.development), { suffix: issueMetadata(issue), title: issueLabel(issue), extraClasses: ['jira-issue-card'], iconPath });
-		label.element.style.setProperty('--jira-card-border', workflowStatuses.get(jiraNameKey(issue.status?.name)) ?? otherBorder);
+		const { border, icon } = (issue.status?.category !== undefined ? statusCategories.get(issue.status.category) : undefined) ?? otherStatus;
+		label.setLabel(issueTitle(issue), developmentLabel(issue.development), { suffix: issueMetadata(issue), title: issueLabel(issue), extraClasses: ['jira-issue-card'], iconPath: icon });
+		label.element.style.setProperty('--jira-card-border', border);
 	},
 	disposeTemplate: label => label.dispose(),
 };
@@ -339,8 +327,7 @@ export class JiraViewPane extends ViewPane {
 				});
 				CancellationToken.throwIfCanceled(token);
 				this.hasCredentials.set(true);
-				const issues = query === undefined ? page.issues.filter(issue => workflowStatuses.has(jiraNameKey(issue.status?.name))) : page.issues;
-				this.list.splice(this.list.length, 0, issues);
+				this.list.splice(this.list.length, 0, page.issues);
 				if (this.list.length && !this.list.getFocus().length) {
 					this.list.setFocus([0]);
 				}

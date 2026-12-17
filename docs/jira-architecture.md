@@ -38,4 +38,4 @@ While the pane has focus, **Open Accessibility Help** provides keyboard guidance
 
 ## Data boundary
 
-The [Jira service](../features/architeture-jira.md) owns networking, deployment differences, and secret storage. The pane keeps the query, loaded issues, and continuation in memory. Changing sites clears that state and cancels outstanding requests. Issue descriptions are rendered as text, not HTML or Markdown. Neither issues nor tokens are sent to Chat.
+The [Jira service](../features/architeture-jira.md) owns networking, deployment differences, and secret storage. The pane keeps the query, loaded issues, and continuation in memory. Changing sites clears that state and cancels outstanding requests. Issue descriptions are rendered as text, not HTML or Markdown. The pane does not send loaded issues or credentials to Chat. The separate [Add Jira Comment tool](../features/architeture-jira.md#post-a-comment) takes an issue ID or key and comment from Chat and returns the created comment ID.

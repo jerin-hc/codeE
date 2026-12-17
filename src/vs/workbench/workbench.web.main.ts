@@ -131,7 +131,7 @@ registerSingleton(ICustomEndpointTelemetryService, NullEndpointTelemetryService,
 registerSingleton(IDiagnosticsService, NullDiagnosticsService, InstantiationType.Delayed);
 registerSingleton(ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService, InstantiationType.Delayed);
 registerSingleton(ILocalGitService, NullLocalGitService, InstantiationType.Delayed);
-registerSingleton(IJiraCloudRequestService, JiraCloudRequestService, InstantiationType.Delayed);
+registerSingleton<IJiraCloudRequestService, []>(IJiraCloudRequestService, JiraCloudRequestService, InstantiationType.Delayed);
 registerSingleton(ILanguagePackService, WebLanguagePacksService, InstantiationType.Delayed);
 registerSingleton(IWebContentExtractorService, NullWebContentExtractorService, InstantiationType.Delayed);
 registerSingleton(ISharedWebContentExtractorService, NullSharedWebContentExtractorService, InstantiationType.Delayed);

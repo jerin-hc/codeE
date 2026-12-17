@@ -18,6 +18,8 @@ export interface IJiraService {
 	validateConnection(token?: CancellationToken): Promise<JiraUser>;
 	getIssues(request: JiraSearchRequest, token?: CancellationToken): Promise<JiraSearchResult>;
 	getIssue(issueKey: string, token?: CancellationToken): Promise<JiraIssue>;
+	/** Post a plain-text comment and return its Jira comment ID. */
+	addComment(issueIdOrKey: string, comment: string, token?: CancellationToken): Promise<string>;
 	getDevelopmentStatus(issueKeys: readonly string[], token?: CancellationToken): Promise<ReadonlyMap<string, JiraDevelopmentStatus>>;
 }
 
@@ -31,6 +33,8 @@ const errorMessages = {
 	notFound: localize('jira.notFound', "The Jira resource was not found or is not visible to this account."),
 	invalidSearch: localize('jira.invalidSearch', "Check the Jira query, selected fields, page size, and continuation."),
 	invalidIssueKey: localize('jira.invalidIssueKey', "Provide a Jira issue key such as PROJECT-123."),
+	invalidIssueIdOrKey: localize('jira.invalidIssueIdOrKey', "Provide a numeric Jira issue ID or an issue key such as PROJECT-123."),
+	invalidComment: localize('jira.invalidComment', "Provide a valid, non-empty Jira comment."),
 	rateLimited: localize('jira.rateLimited', "Jira is rate limiting requests. Try again later."),
 	timeout: localize('jira.timeout', "The Jira request timed out."),
 	network: localize('jira.network', "The Jira request could not reach the service."),

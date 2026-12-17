@@ -9,11 +9,10 @@ import { isObject, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { JiraError } from '../../../../platform/jira/common/jira.js';
 import { JiraConfiguration, maxJiraPageSize } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { JiraDevelopmentStatus, JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
+import { isJiraIssueIdOrKey, isJiraIssueKey, JiraDevelopmentStatus, JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraStatus, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
 import { IJiraCloudRequestService, isJiraCloudSite, requestJiraJson } from '../../../../platform/jira/common/jiraRequest.js';
 
 const cloudGateway = 'https://api.atlassian.com';
-const issueKeyPattern = /^[a-z][a-z0-9_]*-[1-9]\d*$/i;
 const defaultFields = ['summary', 'created', 'status', 'assignee', 'issueType', 'project', 'description'] as const;
 
 function record(value: unknown): Record<string, unknown> {
@@ -51,6 +50,11 @@ function integer(value: unknown): number {
 function named(value: unknown): { id: string; name: string } {
 	const entry = record(value);
 	return { id: identifier(entry.id), name: text(entry.name) };
+}
+
+function status(value: unknown): JiraStatus {
+	const entry = record(value);
+	return { ...named(entry), category: optional(entry.statusCategory, category => text(record(category).key)) };
 }
 
 function issueType(value: unknown): JiraIssueType {
@@ -109,7 +113,7 @@ function issue(value: unknown, deployment: JiraConfiguration['deployment']): Jir
 			return timestamp;
 		}),
 		description: optional(fields.description, descriptionText),
-		status: optional(fields.status, named),
+		status: optional(fields.status, status),
 		assignee: optional(fields.assignee, assignee => user(assignee, deployment)),
 		issueType: optional(fields.issuetype, issueType),
 		project: optional(fields.project, project => ({ ...named(project), key: identifier(record(project).key) })),
@@ -182,7 +186,7 @@ export class JiraApiClient {
 	}
 
 	async getIssue(key: string, token: CancellationToken): Promise<JiraIssue> {
-		if (!issueKeyPattern.test(key)) {
+		if (!isJiraIssueKey(key)) {
 			throw new JiraError('invalidIssueKey');
 		}
 		const url = new URL(`${this.apiBase}/issue/${encodeURIComponent(key)}`);
@@ -190,8 +194,25 @@ export class JiraApiClient {
 		return issue(await this.request(url.href, token), this.config.deployment);
 	}
 
+	async addComment(issueIdOrKey: string, comment: string, token: CancellationToken): Promise<string> {
+		if (!isJiraIssueIdOrKey(issueIdOrKey)) {
+			throw new JiraError('invalidIssueIdOrKey');
+		}
+		if (!comment.trim()) {
+			throw new JiraError('invalidComment');
+		}
+		const body = this.config.deployment === 'cloud' ? {
+			type: 'doc', version: 1,
+			content: comment.split(/\r\n|\r|\n/).map(line => ({
+				type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [],
+			})),
+		} : comment;
+		const result = await this.request(`${this.apiBase}/issue/${encodeURIComponent(issueIdOrKey)}/comment`, token, { body });
+		return identifier(record(result).id);
+	}
+
 	async getDevelopmentStatus(keys: readonly string[], accountId: string, token: CancellationToken): Promise<ReadonlyMap<string, JiraDevelopmentStatus>> {
-		if (keys.length > maxJiraPageSize || keys.some(key => !issueKeyPattern.test(key))) {
+		if (keys.length > maxJiraPageSize || keys.some(key => !isJiraIssueKey(key))) {
 			throw new JiraError('invalidSearch');
 		}
 		if (!keys.length) {

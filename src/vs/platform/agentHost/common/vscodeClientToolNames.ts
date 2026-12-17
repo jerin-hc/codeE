@@ -49,6 +49,7 @@ export const VSCODE_CLIENT_TOOL_NAMES: readonly string[] = [
 	SendRemoteMessageToolReferenceName,
 	// Chat
 	'askQuestions', 'todo', 'reviewPlan', 'runSubagent', 'artifacts', 'artifactRules', 'usages', 'report_customization_migration',
+	'jiraAddComment',
 	// Terminal and tasks
 	'runInTerminal', 'sendToTerminal', 'getTerminalOutput', 'killTerminal', 'terminalLastCommand', 'terminalSelection',
 	'runTask', 'createAndRunTask', 'getTaskOutput',
