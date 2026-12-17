@@ -18,7 +18,7 @@ import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { regionalLocale } from '../../../../base/common/platform.js';
-import { ThemeIcon } from '../../../../base/common/themables.js';
+import { themeColorFromId, ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
 import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
@@ -31,14 +31,14 @@ import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IJiraService, JiraError } from '../../../../platform/jira/common/jira.js';
 import { maxJiraPageSize, readJiraConfiguration } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { isJiraAccountEmail, isJiraIssueKey, JiraDevelopmentStatus, JiraIssue } from '../../../../platform/jira/common/jiraModels.js';
+import { isJiraAccountEmail, isJiraIssueKey, JiraDevelopmentStatus, JiraIssue, JiraIssueType } from '../../../../platform/jira/common/jiraModels.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { WorkbenchObjectTree } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultButtonStyles, defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { asCssVariable, contrastBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
+import { asCssVariable, chartsBlue, chartsGreen, chartsPurple, chartsRed, contrastBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
@@ -64,12 +64,31 @@ function cardBorder(id: string, dark: string, light: string, description: string
 }
 
 /** Colors follow Jira's status category colors (blue-gray, yellow, green); the keys are Jira's status category keys. */
-const otherStatus = { border: cardBorder('jira.issueBorder', '#6B778C', '#6B778C', localize('issueBorder', "Card border for Jira issues without a status category.")), icon: Codicon.issues };
-const statusCategories = new Map([
-	['new', { border: cardBorder('jira.toDoBorder', '#97A0AF', '#42526E', localize('toDoBorder', "Card border for Jira issues in the To Do status category.")), icon: Codicon.circleOutline }],
-	['indeterminate', { border: cardBorder('jira.inProgressBorder', '#FFC400', '#FF991F', localize('inProgressBorder', "Card border for Jira issues in the In Progress status category.")), icon: Codicon.play }],
-	['done', { border: cardBorder('jira.doneBorder', '#36B37E', '#00875A', localize('doneBorder', "Card border for Jira issues in the Done status category.")), icon: Codicon.passFilled }],
+const defaultCardBorder = cardBorder('jira.issueBorder', '#6B778C', '#6B778C', localize('issueBorder', "Card border for Jira issues without a status category."));
+const statusBorders = new Map([
+	['new', cardBorder('jira.toDoBorder', '#97A0AF', '#42526E', localize('toDoBorder', "Card border for Jira issues in the To Do status category."))],
+	['indeterminate', cardBorder('jira.inProgressBorder', '#FFC400', '#FF991F', localize('inProgressBorder', "Card border for Jira issues in the In Progress status category."))],
+	['done', cardBorder('jira.doneBorder', '#36B37E', '#00875A', localize('doneBorder', "Card border for Jira issues in the Done status category."))],
 ]);
+
+const issueTypeIcons = new Map<string, ThemeIcon>([
+	['epic', { id: Codicon.zap.id, color: themeColorFromId(chartsPurple) }],
+	['story', { id: Codicon.bookmark.id, color: themeColorFromId(chartsGreen) }],
+	['task', { id: Codicon.check.id, color: themeColorFromId(chartsBlue) }],
+	['subtask', { id: Codicon.listTree.id, color: themeColorFromId(chartsBlue) }],
+	['bug', { id: Codicon.bug.id, color: themeColorFromId(chartsRed) }],
+	['improvement', { id: Codicon.arrowUp.id, color: themeColorFromId(chartsGreen) }],
+	['new feature', { id: Codicon.lightbulb.id, color: themeColorFromId(chartsGreen) }],
+]);
+
+function issueTypeKey(type: JiraIssueType | undefined): string {
+	const name = type?.name.trim().toLowerCase() ?? '';
+	return type?.subtask || name === 'sub-task' || name === 'sub task' ? 'subtask' : name;
+}
+
+function issueTypeIcon(type: JiraIssueType | undefined): ThemeIcon {
+	return issueTypeIcons.get(issueTypeKey(type)) ?? Codicon.issues;
+}
 
 function issueTitle(issue: JiraIssue): string {
 	return issue.summary ? localize('issueTitle', "{0}: {1}", issue.key, issue.summary) : issue.key;
@@ -173,12 +192,14 @@ class JiraIssueCard extends Disposable {
 	render(issue: JiraCard): void {
 		this.key = issue.key;
 		this.openInWeb.label = localize('openIssueInWeb', "Open {0} in Browser", issue.key);
-		const { border, icon } = (issue.status?.category !== undefined ? statusCategories.get(issue.status.category) : undefined) ?? otherStatus;
+		const icon = issueTypeIcon(issue.issueType);
 		const type = issue.issueType?.name;
 		const metadata = issueMetadata(issue);
 		const suffix = type && metadata ? localize('issueTypeAndMetadata', "{0} \u00b7 {1}", type, metadata) : type || metadata;
-		this.label.setLabel(issueTitle(issue), cardDescription(issue), { suffix, title: issueLabel(issue), iconPath: icon });
-		this.container.style.setProperty('--jira-card-border', border);
+		this.label.setLabel(issueTitle(issue), cardDescription(issue), {
+			suffix, title: issueLabel(issue), iconPath: icon, iconColor: icon.color && asCssVariable(icon.color.id),
+		});
+		this.container.style.setProperty('--jira-card-border', statusBorders.get(issue.status?.category ?? '') ?? defaultCardBorder);
 	}
 }
 
@@ -555,7 +576,7 @@ export class JiraViewPane extends ViewPane {
 			const fields = dom.$('div', {}, content(card.development));
 			const details = dom.$('div', {}, fields);
 			this.present(issueTitle(issue), undefined, details);
-			if (issue.issueType?.subtask || /^(?:sub[ -]?task|task|bug)$/i.test(issue.issueType?.name.trim() ?? '')) {
+			if (['subtask', 'task', 'bug'].includes(issueTypeKey(issue.issueType))) {
 				this.renderAddToAgent(issue, details);
 			}
 			const section = dom.append(details, dom.$('section', {}, dom.$('h3', {}, localize('comments', "Comments"))));
@@ -607,7 +628,7 @@ export class JiraViewPane extends ViewPane {
 					return;
 				}
 				widget.attachmentModel.addContext({
-					kind: 'generic', id: `jira:${url}`, name: issue.key, icon: Codicon.issues,
+					kind: 'generic', id: `jira:${url}`, name: issue.key, icon: issueTypeIcon(issue.issueType),
 					value: [issueTitle(issue), url, issue.description].filter(Boolean).join('\n\n'),
 				});
 				widget.focusInput();

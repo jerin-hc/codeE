@@ -174,15 +174,19 @@ suite('JiraViewPane', () => {
 		});
 	});
 
-	test('places status category icons before card titles and includes the Jira type in accessible labels', async () => {
-		const types = ['Task', 'Sub-task', 'Story', 'Design step', 'Request'];
-		const categories = ['new', 'indeterminate', 'done', undefined, 'unknown'];
-		const { host, pane } = await openPane(async request => ({
-			issues: types.map((name, i) => ({
-				id: String(i), key: `DEMO-${i + 1}`, summary: 'Example', status: { id: '1', name: 'To Do', category: categories[i] },
-				issueType: request.fields?.includes('issueType') ? { id: String(i), name, subtask: name === 'Design step' } : undefined,
+	test('places issue type icons before card titles and keeps custom type names accessible', async () => {
+		const types = [
+			['Epic', 'zap'], ['Story', 'bookmark'], ['Task', 'check'], ['Sub-task', 'list-tree'], [' BUG ', 'bug'],
+			['Improvement', 'arrow-up'], ['New Feature', 'lightbulb'], ['Design step', 'list-tree'], ['Request', 'issues'], [undefined, 'issues'],
+		] as const;
+		const { host, pane } = createPane(async request => ({
+			issues: types.map(([name], i) => ({
+				id: String(i), key: `DEMO-${i + 1}`, summary: 'Example', status: { id: '1', name: 'To Do', category: 'new' },
+				issueType: name && request.fields?.includes('issueType') ? { id: String(i), name, subtask: name === 'Design step' } : undefined,
 			})),
 		}));
+		host.style.height = '1000px';
+		await pane.lastRefresh;
 		host.style.setProperty('--vscode-fontSize-label1', '12px');
 		host.style.setProperty('--vscode-codiconFontSize', '16px');
 		const cards = Array.from(host.querySelectorAll('.jira-issue-card'), card => {
@@ -196,9 +200,8 @@ suite('JiraViewPane', () => {
 				fontSize: mainWindow.getComputedStyle(title).fontSize,
 			};
 		});
-		assert.deepStrictEqual(cards, ['codicon-circle-outline', 'codicon-play', 'codicon-pass-filled', 'codicon-issues', 'codicon-issues']
-			.map(icon => ({ icon, beforeTitle: true, fontSize: '12px' })));
-		assert.match(pane.getAccessibleContent(), /DEMO-4: Example, Design step, To Do/);
+		assert.deepStrictEqual(cards, types.map(([, icon]) => ({ icon: `codicon-${icon}`, beforeTitle: true, fontSize: '12px' })));
+		assert.match(pane.getAccessibleContent(), /DEMO-8: Example, Design step, To Do/);
 	});
 
 	test('shows linked development separately from workflow status on cards and in accessible content', async () => {
@@ -359,8 +362,8 @@ suite('JiraViewPane', () => {
 		button.focus();
 		button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
 		await timeout(0);
-		assert.deepStrictEqual({ focused, attachments: attachments.map(({ kind, id, name, value }) => ({ kind, id, name, value })) }, {
-			focused: true, attachments: [{ kind: 'generic', id: 'jira:https://jira.example.org/team/browse/DEMO-2', name: 'DEMO-2', value: 'DEMO-2: Fix rendering\n\nhttps://jira.example.org/team/browse/DEMO-2\n\nRender <tags> as text.' }],
+		assert.deepStrictEqual({ focused, attachments: attachments.map(({ kind, id, name, value, icon }) => ({ kind, id, name, value, icon: icon?.id })) }, {
+			focused: true, attachments: [{ kind: 'generic', id: 'jira:https://jira.example.org/team/browse/DEMO-2', name: 'DEMO-2', value: 'DEMO-2: Fix rendering\n\nhttps://jira.example.org/team/browse/DEMO-2\n\nRender <tags> as text.', icon: 'bug' }],
 		});
 	});
 
