@@ -9,7 +9,7 @@ import { isObject, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { JiraError } from '../../../../platform/jira/common/jira.js';
 import { JiraConfiguration, maxJiraPageSize } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { isJiraIssueIdOrKey, isJiraIssueKey, JiraDevelopmentStatus, JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraStatus, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
+import { isJiraIssueIdOrKey, isJiraIssueKey, JiraComment, JiraDevelopmentStatus, JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraStatus, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
 import { IJiraCloudRequestService, isJiraCloudSite, requestJiraJson } from '../../../../platform/jira/common/jiraRequest.js';
 
 const cloudGateway = 'https://api.atlassian.com';
@@ -47,6 +47,14 @@ function integer(value: unknown): number {
 	return value;
 }
 
+function timestamp(value: unknown): number {
+	const result = Date.parse(text(value));
+	if (!Number.isFinite(result)) {
+		throw new JiraError('invalidResponse');
+	}
+	return result;
+}
+
 function named(value: unknown): { id: string; name: string } {
 	const entry = record(value);
 	return { id: identifier(entry.id), name: text(entry.name) };
@@ -72,7 +80,7 @@ function user(value: unknown, deployment: JiraConfiguration['deployment']): Jira
 }
 
 /** Project Atlassian Document Format into plain text; never expose or render its markup. */
-function descriptionText(value: unknown, depth = 0): string {
+function documentText(value: unknown, depth = 0): string {
 	if (depth === 0 && typeof value === 'string') {
 		return value;
 	}
@@ -95,7 +103,7 @@ function descriptionText(value: unknown, depth = 0): string {
 		throw new JiraError('invalidResponse');
 	}
 	const inline = type === 'paragraph' || type === 'heading' || type === 'codeBlock';
-	return node.content.map(child => descriptionText(child, depth + 1)).join(inline ? '' : '\n');
+	return node.content.map(child => documentText(child, depth + 1)).join(inline ? '' : '\n');
 }
 
 function issue(value: unknown, deployment: JiraConfiguration['deployment'], epicLinkField?: string): JiraIssue {
@@ -105,14 +113,8 @@ function issue(value: unknown, deployment: JiraConfiguration['deployment'], epic
 		id: identifier(entry.id),
 		key: identifier(entry.key),
 		summary: optional(fields.summary, text),
-		created: optional(fields.created, value => {
-			const timestamp = Date.parse(text(value));
-			if (!Number.isFinite(timestamp)) {
-				throw new JiraError('invalidResponse');
-			}
-			return timestamp;
-		}),
-		description: optional(fields.description, descriptionText),
+		created: optional(fields.created, timestamp),
+		description: optional(fields.description, documentText),
 		status: optional(fields.status, status),
 		assignee: optional(fields.assignee, assignee => user(assignee, deployment)),
 		issueType: optional(fields.issuetype, issueType),
@@ -210,6 +212,34 @@ export class JiraApiClient {
 		const url = new URL(`${this.apiBase}/issue/${encodeURIComponent(key)}`);
 		url.searchParams.set('fields', defaultFields.map(wireField).join(','));
 		return issue(await this.request(url.href, token), this.config.deployment);
+	}
+
+	async getComments(key: string, token: CancellationToken): Promise<readonly JiraComment[]> {
+		if (!isJiraIssueKey(key)) {
+			throw new JiraError('invalidIssueKey');
+		}
+		const url = new URL(`${this.apiBase}/issue/${encodeURIComponent(key)}/comment`);
+		url.searchParams.set('maxResults', String(this.config.pageSize));
+		const comments: JiraComment[] = [];
+		let total: number;
+		do {
+			CancellationToken.throwIfCanceled(token);
+			url.searchParams.set('startAt', String(comments.length));
+			const page = record(await this.request(url.href, token));
+			total = integer(page.total);
+			if (integer(page.startAt) !== comments.length || !Array.isArray(page.comments) || (!page.comments.length && comments.length < total)) {
+				throw new JiraError('invalidResponse');
+			}
+			for (const value of page.comments) {
+				const entry = record(value);
+				comments.push({
+					author: optional(entry.author, author => optional(record(author).displayName, text)),
+					created: optional(entry.created, timestamp),
+					body: documentText(entry.body),
+				});
+			}
+		} while (comments.length < total);
+		return comments;
 	}
 
 	async addComment(issueIdOrKey: string, comment: string, token: CancellationToken): Promise<string> {

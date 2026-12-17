@@ -92,7 +92,7 @@ export class JiraCloudRequestService implements IJiraCloudRequestService {
 		const discovery = site && url.pathname === '/_edge/tenant_info' && !options.authorization && !options.body && !url.search;
 		const gatewayPath = url.origin === 'https://api.atlassian.com' ? /^\/ex\/jira\/[0-9a-f-]{36}(?<path>\/.*)$/i.exec(url.pathname)?.groups?.path : undefined;
 		const apiPath = site ? url.pathname : gatewayPath ?? '';
-		const issueRead = !options.body && /^\/rest\/api\/3\/(?:myself|issue\/[a-z][a-z0-9_]*-[1-9]\d*)$/i.test(apiPath);
+		const issueRead = !options.body && /^\/rest\/api\/3\/(?:myself|issue\/[a-z][a-z0-9_]*-[1-9]\d*(?:\/comment)?)$/i.test(apiPath);
 		const search = !!options.body && apiPath === '/rest/api/3/search/jql';
 		const commentTarget = /^\/rest\/api\/3\/issue\/(?<idOrKey>[^/]+)\/comment$/.exec(apiPath)?.groups?.idOrKey;
 		const addComment = !!options.body && !url.search && !!commentTarget && isJiraIssueIdOrKey(commentTarget);

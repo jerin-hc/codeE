@@ -45,6 +45,7 @@ import './media/jiraViewPane.css';
 
 const defaultQuery = 'assignee = currentUser() AND statusCategory != Done ORDER BY created DESC, key ASC';
 const createdDateFormat = safeIntl.DateTimeFormat(regionalLocale, { dateStyle: 'medium' });
+const commentDateFormat = safeIntl.DateTimeFormat(regionalLocale, { dateStyle: 'medium', timeStyle: 'short' });
 export const jiraHasCredentials = new RawContextKey<boolean>('jiraHasCredentials', false);
 
 function cardBorder(id: string, dark: string, light: string, description: string): string {
@@ -206,6 +207,7 @@ export class JiraViewPane extends ViewPane {
 	private continuation: string | undefined;
 	private needsRefresh = true;
 	private root!: HTMLElement;
+	private backContainer!: HTMLElement;
 	private message!: HTMLElement;
 	private details!: HTMLElement;
 	private listContainer!: HTMLElement;
@@ -236,9 +238,15 @@ export class JiraViewPane extends ViewPane {
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 		this.root = dom.append(container, dom.$('.jira-pane'));
-		this.message = dom.append(this.root, dom.$('.jira-message', { role: 'status', tabindex: -1 }));
-		this.listContainer = dom.append(this.root, dom.$('.jira-list'));
 		const hoverDelegate = this._register(createInstantHoverDelegate());
+		const header = dom.append(this.root, dom.$('.jira-header'));
+		this.backContainer = dom.append(header, dom.$('.jira-back'));
+		const backToolbar = this._register(this.instantiationService.createInstance(WorkbenchToolBar, this.backContainer, {
+			ariaLabel: localize('issueNavigation', "Issue navigation"), hoverDelegate,
+		}));
+		backToolbar.setActions([this._register(new Action('jira.backToResults', localize('back', "Back to Results"), ThemeIcon.asClassName(Codicon.arrowLeft), true, () => this.backToResults()))]);
+		this.message = dom.append(header, dom.$('.jira-message', { role: 'status', tabindex: -1 }));
+		this.listContainer = dom.append(this.root, dom.$('.jira-list'));
 		const issueRenderer: ITreeRenderer<JiraCard, void, JiraIssueCard> = {
 			templateId: 'jiraIssue',
 			renderTemplate: parent => this.instantiationService.createInstance(JiraIssueCard, parent, hoverDelegate),
@@ -316,14 +324,15 @@ export class JiraViewPane extends ViewPane {
 		this.tree?.layout(this.listContainer.clientHeight, width);
 	}
 
-	private present(message: string, action?: PaneButton, details?: string): void {
+	private present(message: string, action?: PaneButton, details?: HTMLElement): void {
 		const hadFocus = dom.isAncestorOfActiveElement(this.root);
 		const focusLeavingList = dom.isAncestorOfActiveElement(this.listContainer) && (!this.cards.size || details !== undefined);
-		const focusLeavingDetails = dom.isActiveElement(this.details) && details === undefined;
+		const focusLeavingDetails = (dom.isAncestorOfActiveElement(this.details) || dom.isAncestorOfActiveElement(this.backContainer)) && details === undefined;
 		const focusLeavingButton = dom.isAncestorOfActiveElement(this.buttonContainer) && !action;
 		this.message.textContent = message;
-		this.details.textContent = details ?? '';
+		dom.reset(this.details, details ?? '');
 		this.details.hidden = details === undefined;
+		this.backContainer.hidden = this.details.hidden;
 		this.listContainer.hidden = !this.cards.size || details !== undefined;
 		this.buttonAction = action;
 		this.buttonContainer.hidden = !action;
@@ -339,7 +348,7 @@ export class JiraViewPane extends ViewPane {
 	}
 
 	getAccessibleContent(): string {
-		const lines = [this.message.textContent, this.details.hidden ? undefined : this.details.textContent];
+		const lines = [this.message.textContent, this.details.hidden ? undefined : this.details.innerText];
 		if (!this.listContainer.hidden) {
 			const appendChildren = (parent: JiraCard | null, depth: number) => {
 				for (const { element } of this.tree.getNode(parent).children) {
@@ -524,13 +533,41 @@ export class JiraViewPane extends ViewPane {
 				localize('project', "Project: {0}", issue.project?.name ?? localize('noProject', "Not specified")),
 				'', issue.description || localize('noDescription', "No description."),
 			].join('\n');
-			this.present(issueTitle(issue), { label: localize('back', "Back to Results"), run: () => this.backToResults() }, content(card.development));
-			if (!card.development) {
-				await this.loadDevelopment([card], token);
-				CancellationToken.throwIfCanceled(token);
-				this.details.textContent = content(card.development);
-			}
+			const fields = dom.$('div', {}, content(card.development));
+			const comments = dom.$('div', {}, localize('loadingComments', "Loading comments\u2026"));
+			this.present(issueTitle(issue), undefined, dom.$('div', {}, fields, dom.$('section', {}, dom.$('h3', {}, localize('comments', "Comments")), comments)));
+			const updateDevelopment = async () => {
+				if (!card.development) {
+					await this.loadDevelopment([card], token);
+					CancellationToken.throwIfCanceled(token);
+					fields.textContent = content(card.development);
+				}
+			};
+			await Promise.all([updateDevelopment(), this.loadComments(issue.key, comments, token)]);
 		}, { label: localize('retry', "Retry"), run: () => this.openIssue(card) });
+	}
+
+	private async loadComments(key: string, container: HTMLElement, token: CancellationToken): Promise<void> {
+		try {
+			const comments = await this.jira.getComments(key, token);
+			CancellationToken.throwIfCanceled(token);
+			if (!comments.length) {
+				container.textContent = localize('noComments', "No comments.");
+				return;
+			}
+			dom.clearNode(container);
+			for (const comment of comments) {
+				const author = comment.author ?? localize('unknownAuthor', "Unknown author");
+				const byline = comment.created === undefined ? author : localize('commentByline', "{0} \u00b7 {1}", author, commentDateFormat.value.format(comment.created));
+				dom.append(container, dom.$('p', {}, dom.$('strong', {}, byline), '\n', comment.body));
+			}
+		} catch (error) {
+			CancellationToken.throwIfCanceled(token);
+			if (!(error instanceof JiraError)) {
+				throw error;
+			}
+			container.textContent = localize('commentsFailed', "Could not load comments. {0}", error.message);
+		}
 	}
 
 	private backToResults(): Promise<void> {

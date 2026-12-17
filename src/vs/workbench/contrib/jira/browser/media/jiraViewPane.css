@@ -10,12 +10,18 @@
 	overflow: auto;
 }
 
-.jira-pane .jira-message,
+.jira-pane .jira-header,
 .jira-pane .jira-hint,
 .jira-pane .jira-action,
 .jira-pane .jira-details {
 	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
 	overflow-wrap: anywhere;
+}
+
+.jira-pane .jira-header {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size60);
 }
 
 .jira-pane .jira-list {

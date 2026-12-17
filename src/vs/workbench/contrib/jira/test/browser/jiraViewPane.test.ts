@@ -12,7 +12,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IJiraService } from '../../../../../platform/jira/common/jira.js';
+import { IJiraService, JiraError } from '../../../../../platform/jira/common/jira.js';
 import { JiraSearchRequest } from '../../../../../platform/jira/common/jiraModels.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -39,7 +39,7 @@ class TestJiraViewPane extends JiraViewPane {
 suite('JiraViewPane', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map()) {
+	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map(), getComments: IJiraService['getComments'] = async () => []) {
 		const services = workbenchInstantiationService({ configurationService: () => new TestConfigurationService({
 			jira: { deployment: 'dataCenter', baseUrl: 'https://jira.example.org/team/', pageSize: 50, requestTimeoutMs: 1000 },
 		}) }, store);
@@ -48,7 +48,7 @@ suite('JiraViewPane', () => {
 		services.stub(IViewDescriptorService, { getViewLocationById: () => ViewContainerLocation.AuxiliaryBar, onDidChangeLocation: Event.None });
 		services.stub(IPreferencesService, {});
 		services.stub(IQuickInputService, { input: async () => query });
-		services.stub(IJiraService, { getIssues, getDevelopmentStatus, getIssue: async key => ({ id: key, key, description: 'Issue description' }) });
+		services.stub(IJiraService, { getIssues, getDevelopmentStatus, getComments, getIssue: async key => ({ id: key, key, description: 'Issue description' }) });
 		const host = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 		store.add(toDisposable(() => host.remove()));
 		host.style.height = '440px';
@@ -254,20 +254,54 @@ suite('JiraViewPane', () => {
 				await finish.p;
 			}
 			return new Map(keys.map(key => [key, { hasOpenPullRequest: true, hasMergedPullRequest: true }]));
+		}, async key => {
+			if (key === 'DEMO-1') {
+				await finish.p;
+				return [{ body: 'Late comment' }];
+			}
+			return [{ author: 'Alex', body: 'Reviewed\n<em>as text</em>' }];
 		});
 		await listStarted.p;
 		const open = (index: number) => host.querySelectorAll('.monaco-list-row')[index].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		open(0);
 		const firstDetailToken = await detailsStarted.p;
-		assert.match(pane.getAccessibleContent(), /DEMO-1[\s\S]*Development: Loading[\s\S]*Issue description/);
-		host.querySelector<HTMLElement>('.jira-action .monaco-button')!.click();
+		assert.match(pane.getAccessibleContent(), /DEMO-1[\s\S]*Development: Loading[\s\S]*Issue description[\s\S]*Loading comments/);
+		const back = host.querySelector<HTMLElement>('.jira-back .codicon-arrow-left')!;
+		back.focus();
+		assert.deepStrictEqual([back.getAttribute('aria-label'), back.tabIndex, dom.isActiveElement(back)], ['Back to Results', 0, true]);
+		back.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', keyCode: 9, shiftKey: true, bubbles: true }));
+		for (const type of ['keydown', 'keyup']) {
+			back.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		}
 		await timeout(0);
+		assert.ok(dom.isAncestorOfActiveElement(host.querySelector<HTMLElement>('.jira-list')!), `Focus after Back: ${dom.getActiveElement()?.className}`);
 		open(1);
 		await finish.complete();
 		await pane.lastRefresh;
 		await timeout(0);
 		assert.ok(firstDetailToken?.isCancellationRequested);
-		assert.match(pane.getAccessibleContent(), /^DEMO-2\n[\s\S]*Development: PR open[\s\S]*Also confirmed: PR merged[\s\S]*Issue description$/);
+		assert.match(pane.getAccessibleContent(), /^DEMO-2\n[\s\S]*Development: PR open[\s\S]*Also confirmed: PR merged[\s\S]*Issue description\s+Comments\s+Alex\nReviewed\n<em>as text<\/em>$/);
+	});
+
+	test('distinguishes no comments from a failed lookup without losing issue details', async () => {
+		const requests: string[] = [];
+		const { host } = await openPane(async () => ({ issues: ['DEMO-1', 'DEMO-2'].map(key => ({ key, id: key })) }), undefined, undefined, async key => {
+			requests.push(key);
+			if (key === 'DEMO-2') {
+				throw new JiraError('permission');
+			}
+			return [];
+		});
+		assert.deepStrictEqual(requests, []);
+		for (const [index, expected] of ['No comments.', 'Could not load comments.'].entries()) {
+			host.querySelectorAll('.monaco-list-row')[index].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+			await timeout(0);
+			const details = host.querySelector<HTMLElement>('.jira-details')!;
+			assert.ok(details.innerText.includes('Issue description') && details.innerText.includes(expected));
+			host.querySelector<HTMLElement>('.jira-back .codicon-arrow-left')!.click();
+			await timeout(0);
+		}
+		assert.deepStrictEqual(requests, ['DEMO-1', 'DEMO-2']);
 	});
 
 	test('keeps status borders visible and removes the glow in high contrast', async () => {

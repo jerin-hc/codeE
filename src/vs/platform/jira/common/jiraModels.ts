@@ -65,6 +65,12 @@ export interface JiraIssue {
 	readonly project?: JiraProject;
 }
 
+export interface JiraComment {
+	readonly author?: string;
+	readonly created?: number;
+	readonly body: string;
+}
+
 /** An absent signal means that its value is unknown, not false. */
 export interface JiraDevelopmentStatus {
 	readonly branchCreated?: boolean;

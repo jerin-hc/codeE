@@ -47,6 +47,37 @@ suite('JiraApiClient comments', () => {
 	const cloudId = '12345678-1234-1234-1234-123456789abc';
 	const comment = ' First line\r\n\r\n<last line> ';
 
+	for (const deployment of ['cloud', 'dataCenter'] as const) {
+		test(`reads every page of ${deployment} comments as plain text`, async () => {
+			const read = async ({ url, body }: { url: string; body?: object }) => {
+				const target = new URL(url);
+				const startAt = Number(target.searchParams.get('startAt'));
+				assert.deepStrictEqual([target.pathname, target.searchParams.get('maxResults'), body], [
+					`/rest/api/${deployment === 'cloud' ? '3' : '2'}/issue/DEMO-1/comment`, '50', undefined,
+				]);
+				assert.ok(startAt === 0 || startAt === 1);
+				return { startAt, total: 2, comments: [startAt ? { body: 'Second' } : {
+					author: { displayName: 'Alex' }, created: '2025-01-02T03:04:00Z',
+					body: deployment === 'cloud' ? { type: 'doc', content: [
+						{ type: 'paragraph', content: [{ type: 'text', text: 'First' }] },
+						{ type: 'paragraph', content: [{ type: 'text', text: '<line>' }] },
+					] } : 'First\n<line>',
+				}] };
+			};
+			const transport = deployment === 'cloud' ? new JiraCloudRequestService(read) : { _serviceBrand: undefined, request: read };
+			const client = new JiraApiClient({ ...config, deployment }, 'Basic test', undefined, transport);
+			assert.deepStrictEqual(await client.getComments('DEMO-1', CancellationToken.None), [
+				{ author: 'Alex', created: Date.parse('2025-01-02T03:04:00Z'), body: 'First\n<line>' },
+				{ author: undefined, created: undefined, body: 'Second' },
+			]);
+		});
+	}
+
+	test('rejects a comment page that makes no progress', async () => {
+		const client = new JiraApiClient(config, 'Basic test', undefined, new JiraCloudRequestService(async () => ({ startAt: 0, total: 1, comments: [] })));
+		await assert.rejects(client.getComments('DEMO-1', CancellationToken.None), { code: 'invalidResponse' });
+	});
+
 	for (const scoped of [false, true]) {
 		test(`posts a multiline Cloud comment with a ${scoped ? 'scoped' : 'site'} token`, async () => {
 			const base = scoped ? `https://api.atlassian.com/ex/jira/${cloudId}` : config.baseUrl;

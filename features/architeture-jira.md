@@ -16,7 +16,7 @@ Workbench consumer
 
 | Source | Responsibility |
 | --- | --- |
-| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, `getIssue`, and `getDevelopmentStatus`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for card development status, configuration, and accessibility. |
+| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, `getIssue`, `getComments`, and `getDevelopmentStatus`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for card development status, configuration, and accessibility. |
 | [`jira.ts`](../src/vs/platform/jira/common/jira.ts) and [`jiraModels.ts`](../src/vs/platform/jira/common/jiraModels.ts) | The public service identifier, method signatures, `JiraError`, and normalized issue, user, and search types. Consumers import from this layer. |
 | [`jiraConfiguration.ts`](../src/vs/platform/jira/common/jiraConfiguration.ts) | Defines the settings schema and validates the site, page size, and timeout. |
 | [`jiraService.ts`](../src/vs/workbench/contrib/jira/common/jiraService.ts) | Resolves the configured site for each operation. Uses `IConfigurationService` and `ISecretStorageService` to keep credentials separate from settings. |
@@ -30,7 +30,7 @@ Workbench consumer
 | Cloud, unscoped API token | `{jira.baseUrl}/rest/api/3` | `POST /search/jql`, using a page token | `GET /myself`, `GET /issue/{key}` |
 | Data Center | `{jira.baseUrl}/rest/api/2` | `POST /search`, using an offset | `GET /myself`, `GET /issue/{key}` |
 
-Requests run locally, not on the remote workspace host. On desktop, Cloud API-token requests run in the local shared process so they do not depend on browser CORS. The [Cloud transport](../src/vs/platform/jira/common/jiraRequest.ts) limits requests to tenant discovery, account and issue reads, search, and `POST /issue/{idOrKey}/comment`. The web workbench is subject to browser CORS rules; if the site blocks the request, use the desktop app. Requests do not follow redirects or send browser cookies.
+Requests run locally, not on the remote workspace host. On desktop, Cloud API-token requests run in the local shared process so they do not depend on browser CORS. The [Cloud transport](../src/vs/platform/jira/common/jiraRequest.ts) limits requests to tenant discovery, account and issue reads, search, `GET /issue/{key}/comment`, and `POST /issue/{idOrKey}/comment`. The web workbench is subject to browser CORS rules; if the site blocks the request, use the desktop app. Requests do not follow redirects or send browser cookies.
 
 ## Configure the site
 
@@ -62,7 +62,7 @@ The service sends the email and token using HTTP Basic authentication over HTTPS
 
 ## Browse issues
 
-After connecting, **My active issues** groups your assigned, non-Done issues under their Jira parents. For example, an assigned subtask appears under its story and epic even when both belong to someone else. Those ancestors are labeled **Parent context** and excluded from the assigned count. Use **Search Jira Issues** for flat custom JQL results and **Load More** for the next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its read-only details; **Back to Results** restores the results without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
+After connecting, **My active issues** groups your assigned, non-Done issues under their Jira parents. For example, an assigned subtask appears under its story and epic even when both belong to someone else. Those ancestors are labeled **Parent context** and excluded from the assigned count. Use **Search Jira Issues** for flat custom JQL results and **Load More** for the next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its read-only details and comments. The left arrow returns to the results without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
 
 ## Provision credentials from workbench code
 
@@ -110,7 +110,7 @@ class ProjectIssueReader {
 }
 ```
 
-To fetch one issue, call `getIssue('DEMO-123', token)`. For a single search page, call `jira.getIssues({ jql: 'project = DEMO' }, token)`. `maxResults` controls the **page size**, not the total number of matches. To continue, pass the returned `continuation` unchanged with the same site, account, JQL, and fields. Stop when it is absent; do not rely on `total`, which Cloud search does not return.
+To fetch one issue, call `getIssue('DEMO-123', token)`. Call `getComments('DEMO-123', token)` for its visible comments across all pages, with bodies converted to plain text. For a single search page, call `jira.getIssues({ jql: 'project = DEMO' }, token)`. `maxResults` controls the **page size**, not the total number of matches. To continue, pass the returned `continuation` unchanged with the same site, account, JQL, and fields. Stop when it is absent; do not rely on `total`, which Cloud search does not return.
 
 Every `JiraIssue` has an `id` and `key`. The selectable fields are `summary`, `created` (Unix time in milliseconds), `description`, `status`, `assignee`, `issueType`, `project`, and `parentKey`. Request `parentKey` in a search to follow the issue's immediate parent. Treat these fields as optional: a field may not have been requested, or the issue may have no value for it. Descriptions are plain text, including those converted from Atlassian Document Format.
 
