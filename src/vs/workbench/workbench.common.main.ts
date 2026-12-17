@@ -339,6 +339,9 @@ import './contrib/commands/common/commands.contribution.js';
 // Comments
 import './contrib/comments/browser/comments.contribution.js';
 
+// Jira
+import './contrib/jira/browser/jira.contribution.js';
+
 // URL Support
 import './contrib/url/browser/url.contribution.js';
 

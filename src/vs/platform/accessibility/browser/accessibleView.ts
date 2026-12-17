@@ -44,6 +44,7 @@ export const enum AccessibleViewProviderId {
 	Notification = 'notification',
 	EmptyEditorHint = 'emptyEditorHint',
 	Comments = 'comments',
+	Jira = 'jira',
 	CommentThread = 'commentThread',
 	Repl = 'repl',
 	ReplHelp = 'replHelp',
