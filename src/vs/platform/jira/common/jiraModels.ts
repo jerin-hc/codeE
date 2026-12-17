@@ -1,0 +1,56 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+export interface JiraSite {
+	readonly deployment: 'cloud' | 'dataCenter';
+	readonly baseUrl: string;
+}
+
+export interface JiraUser {
+	/** Cloud account ID or Data Center user key. */
+	readonly id: string;
+	readonly displayName: string;
+}
+
+export interface JiraStatus {
+	readonly id: string;
+	readonly name: string;
+}
+
+export interface JiraIssueType {
+	readonly id: string;
+	readonly name: string;
+}
+
+export interface JiraProject {
+	readonly id: string;
+	readonly key: string;
+	readonly name: string;
+}
+
+export interface JiraIssue {
+	readonly id: string;
+	readonly key: string;
+	readonly summary?: string;
+	readonly description?: string;
+	readonly status?: JiraStatus;
+	readonly assignee?: JiraUser;
+	readonly issueType?: JiraIssueType;
+	readonly project?: JiraProject;
+}
+
+export interface JiraSearchRequest {
+	readonly jql: string;
+	readonly fields?: readonly (Exclude<keyof JiraIssue, 'id' | 'key'>)[];
+	readonly maxResults?: number;
+	/** Pass the previous result's continuation unchanged for the same search. */
+	readonly continuation?: string;
+}
+
+export interface JiraSearchResult {
+	readonly issues: readonly JiraIssue[];
+	readonly continuation?: string;
+	readonly total?: number;
+}
