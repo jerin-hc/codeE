@@ -16,6 +16,22 @@ If the site is missing or invalid, **Open Jira Settings** opens the default prof
 
 Each card shows an issue-type icon before the key and summary, with the status and creation date underneath. Tasks, subtasks, stories, bugs, and epics have distinct workbench icons; other types use a generic issue icon. The hover and accessible label include Jira's type name when available. The status sets the border and glow; high-contrast themes use a solid border without the glow. **Search Jira Issues** accepts JQL and preserves the query's filters and ordering; submitting a blank query restores **My active issues**. **Refresh Jira Issues** reruns the current search. **Load More** appends the next page of a custom search. Opening a card calls `getIssue` for read-only details. **Back to Results** returns to the same list without another search.
 
+The **Development** line is independent of the workflow status. Cards appear before development lookups finish. The pane batches issue keys, and the service follows Jira search continuations separately for each signal. Cards, issue details, and Accessible View share the same summary. Refreshing or switching sites discards the old results.
+
+On Jira Cloud, a connected development tool supplies [searchable commit and pull request activity](https://support.atlassian.com/jira-software-cloud/docs/jql-developer-status/). An open PR takes precedence over a merged PR; **PR merged** requires explicit merge evidence and no open PRs. A declined PR alone shows **PR created**. If there are no known PRs, a linked commit takes precedence over a branch. **No linked development activity** means all five signals were checked and negative. Unconfigured fields, rejected searches, and missing values mean **unavailable**, not absence.
+
+For branch creation and PR merges, a Jira administrator can populate numeric custom fields from linked development events and backfill existing issues. Use `1` for observed, `0` for checked and absent, and empty for unknown. Give these fields the same visibility as the underlying development information. Map their IDs in user settings under the normalized site URL (without a trailing slash); the IDs below are examples, not Jira defaults:
+
+```json
+{
+	"jira.developmentFields": {
+		"https://example.atlassian.net": { "branchCreated": 12345, "prMerged": 12346 }
+	}
+}
+```
+
+Data Center uses only the configured site-specific fields; the pane does not assume that Cloud development predicates work there. The workbench never creates branches, updates Jira fields, or transitions an issue.
+
 ## Accessibility
 
 While the pane has focus, **Open Accessibility Help** provides keyboard guidance and **Open Accessible View** reads the currently loaded results or issue details as plain text. Both return focus to Jira when dismissed. In screen reader mode, [`accessibility.verbosity.jira`](../src/vs/workbench/contrib/accessibility/browser/accessibilityConfiguration.ts) controls the help hint.

@@ -11,7 +11,7 @@ import { isObject } from '../../../../base/common/types.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IJiraService, JiraError } from '../../../../platform/jira/common/jira.js';
 import { JiraConfiguration, normalizeJiraSite, readJiraConfiguration } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { isJiraAccountEmail, JiraCloudApiToken, JiraIssue, JiraSearchRequest, JiraSearchResult, JiraSite, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
+import { isJiraAccountEmail, JiraCloudApiToken, JiraDevelopmentStatus, JiraIssue, JiraSearchRequest, JiraSearchResult, JiraSite, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
 import { IJiraCloudRequestService } from '../../../../platform/jira/common/jiraRequest.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { JiraApiClient } from './jiraApiClient.js';
@@ -118,6 +118,11 @@ export class JiraService implements IJiraService {
 	async getIssue(issueKey: string, token = CancellationToken.None): Promise<JiraIssue> {
 		const { client } = await this.connection(token);
 		return client.getIssue(issueKey, token);
+	}
+
+	async getDevelopmentStatus(issueKeys: readonly string[], token = CancellationToken.None): Promise<ReadonlyMap<string, JiraDevelopmentStatus>> {
+		const { client, accountId } = await this.connection(token);
+		return client.getDevelopmentStatus(issueKeys, accountId, token);
 	}
 
 	private async connection(token: CancellationToken): Promise<{ client: JiraApiClient; accountId: string }> {

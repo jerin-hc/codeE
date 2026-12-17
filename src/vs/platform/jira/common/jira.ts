@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { localize } from '../../../nls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import { JiraCloudApiToken, JiraIssue, JiraSearchRequest, JiraSearchResult, JiraSite, JiraUser } from './jiraModels.js';
+import { JiraCloudApiToken, JiraDevelopmentStatus, JiraIssue, JiraSearchRequest, JiraSearchResult, JiraSite, JiraUser } from './jiraModels.js';
 
 export const IJiraService = createDecorator<IJiraService>('jiraService');
 
@@ -18,6 +18,7 @@ export interface IJiraService {
 	validateConnection(token?: CancellationToken): Promise<JiraUser>;
 	getIssues(request: JiraSearchRequest, token?: CancellationToken): Promise<JiraSearchResult>;
 	getIssue(issueKey: string, token?: CancellationToken): Promise<JiraIssue>;
+	getDevelopmentStatus(issueKeys: readonly string[], token?: CancellationToken): Promise<ReadonlyMap<string, JiraDevelopmentStatus>>;
 }
 
 const errorMessages = {

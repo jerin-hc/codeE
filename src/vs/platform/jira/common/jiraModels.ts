@@ -54,6 +54,15 @@ export interface JiraIssue {
 	readonly project?: JiraProject;
 }
 
+/** An absent signal means that its value is unknown, not false. */
+export interface JiraDevelopmentStatus {
+	readonly branchCreated?: boolean;
+	readonly hasCommit?: boolean;
+	readonly hasPullRequest?: boolean;
+	readonly hasOpenPullRequest?: boolean;
+	readonly hasMergedPullRequest?: boolean;
+}
+
 export interface JiraSearchRequest {
 	readonly jql: string;
 	readonly fields?: readonly (Exclude<keyof JiraIssue, 'id' | 'key'>)[];

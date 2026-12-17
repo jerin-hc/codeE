@@ -16,7 +16,7 @@ Workbench consumer
 
 | Source | Responsibility |
 | --- | --- |
-| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, and `getIssue`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for view registration and accessibility. |
+| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, `getIssue`, and `getDevelopmentStatus`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for card development status, configuration, and accessibility. |
 | [`jira.ts`](../src/vs/platform/jira/common/jira.ts) and [`jiraModels.ts`](../src/vs/platform/jira/common/jiraModels.ts) | The public service identifier, method signatures, `JiraError`, and normalized issue, user, and search types. Consumers import from this layer. |
 | [`jiraConfiguration.ts`](../src/vs/platform/jira/common/jiraConfiguration.ts) | Defines the settings schema and validates the site, page size, and timeout. |
 | [`jiraService.ts`](../src/vs/workbench/contrib/jira/common/jiraService.ts) | Resolves the configured site for each operation. Uses `IConfigurationService` and `ISecretStorageService` to keep credentials separate from settings. |

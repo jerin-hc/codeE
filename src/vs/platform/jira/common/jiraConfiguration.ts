@@ -12,6 +12,7 @@ import { JiraSite } from './jiraModels.js';
 export interface JiraConfiguration extends JiraSite {
 	readonly requestTimeoutMs: number;
 	readonly pageSize: number;
+	readonly developmentFields?: Readonly<Record<string, { readonly branchCreated?: number; readonly prMerged?: number }>>;
 }
 
 export const maxJiraPageSize = 100;
@@ -38,6 +39,17 @@ export const jiraConfigurationNode: IConfigurationNode = {
 			type: 'integer', minimum: 1, maximum: maxJiraPageSize, default: 50,
 			description: localize('jira.pageSize', "Default number of issues requested per Jira search page."),
 		},
+		'jira.developmentFields': {
+			type: 'object', default: {}, disallowConfigurationDefault: true,
+			description: localize('jira.developmentFields', "Numeric Jira custom field IDs by site URL. Each field must contain 1 for confirmed activity, 0 for confirmed absence, or be empty if unknown."),
+			additionalProperties: {
+				type: 'object', additionalProperties: false,
+				properties: {
+					branchCreated: { type: 'integer', minimum: 1, description: localize('jira.branchCreatedField', "Field recording whether a linked branch was created.") },
+					prMerged: { type: 'integer', minimum: 1, description: localize('jira.prMergedField', "Field recording whether a linked pull request was merged.") },
+				},
+			},
+		},
 	},
 };
 
@@ -55,5 +67,5 @@ export function readJiraConfiguration(configurationService: IConfigurationServic
 	if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > maxJiraPageSize || !Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > maxTimeoutMs) {
 		throw new JiraError('configuration');
 	}
-	return { ...normalizeJiraSite(configuration), pageSize, requestTimeoutMs };
+	return { ...normalizeJiraSite(configuration), pageSize, requestTimeoutMs, developmentFields: configuration.developmentFields };
 }

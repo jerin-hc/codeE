@@ -6,6 +6,8 @@
 import assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -35,12 +37,12 @@ class TestJiraViewPane extends JiraViewPane {
 suite('JiraViewPane', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function openPane(getIssues: IJiraService['getIssues'], query?: string) {
+	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map()) {
 		const services = workbenchInstantiationService(undefined, store);
 		services.stub(IViewDescriptorService, { getViewLocationById: () => ViewContainerLocation.AuxiliaryBar, onDidChangeLocation: Event.None });
 		services.stub(IPreferencesService, {});
 		services.stub(IQuickInputService, { input: async () => query });
-		services.stub(IJiraService, { getIssues });
+		services.stub(IJiraService, { getIssues, getDevelopmentStatus, getIssue: async key => ({ id: key, key, description: 'Issue description' }) });
 		const host = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 		store.add(toDisposable(() => host.remove()));
 		host.style.height = '440px';
@@ -48,8 +50,13 @@ suite('JiraViewPane', () => {
 		const pane = store.add(services.createInstance(TestJiraViewPane, { id: 'testJira', title: 'Jira' }));
 		pane.renderBody(host);
 		pane.setVisible(true);
-		await pane.lastRefresh;
 		return { pane, host };
+	}
+
+	async function openPane(...args: Parameters<typeof createPane>) {
+		const result = createPane(...args);
+		await result.pane.lastRefresh;
+		return result;
 	}
 
 	test('loads assigned workflow cards across pages but leaves custom searches unfiltered and paged', async () => {
@@ -99,6 +106,86 @@ suite('JiraViewPane', () => {
 		assert.deepStrictEqual(cards, ['codicon-tasklist', 'codicon-type-hierarchy-sub', 'codicon-bookmark', 'codicon-type-hierarchy-sub', 'codicon-issues']
 			.map(icon => ({ icon, beforeTitle: true, fontSize: '12px' })));
 		assert.match(pane.getAccessibleContent(), /DEMO-4: Example, Design step, To Do/);
+	});
+
+	test('shows linked development separately from workflow status on cards and in accessible content', async () => {
+		const none = { branchCreated: false, hasCommit: false, hasPullRequest: false, hasOpenPullRequest: false, hasMergedPullRequest: false };
+		const facts = [
+			{ ...none, branchCreated: true }, { ...none, branchCreated: true, hasCommit: true },
+			{ ...none, hasPullRequest: true, hasMergedPullRequest: true, hasOpenPullRequest: true },
+			{ ...none, hasPullRequest: true, hasMergedPullRequest: true }, { ...none, hasPullRequest: true },
+			none, { ...none, branchCreated: undefined }, { hasCommit: true },
+		];
+		const issues = facts.map((_, i) => ({ id: String(i), key: `DEMO-${i + 1}`, status: { id: '1', name: 'In Review' } }));
+		const batches: (readonly string[])[] = [];
+		const { pane, host } = await openPane(async () => ({ issues }), undefined, async keys => {
+			batches.push(keys);
+			return new Map(keys.map((key, index) => [key, facts[index]]));
+		});
+		const expected = ['Branch created', 'Commit linked', 'PR open', 'PR merged', 'PR created', 'No linked development activity', 'Unavailable', 'Commit linked'];
+		const visible = Array.from(host.querySelectorAll('.jira-issue-card .label-description'), node => node.textContent);
+		assert.ok(visible.length);
+		assert.deepStrictEqual({
+			batches, accessible: pane.getAccessibleContent().split('\n').slice(1), visible,
+		}, {
+			batches: [issues.map(issue => issue.key)],
+			accessible: issues.map((issue, i) => `${issue.key}, In Review, Development: ${expected[i]}`),
+			visible: expected.slice(0, visible.length).map(status => `Development: ${status}`),
+		});
+	});
+
+	test('keeps cards readable during lookup and discards late results after a new search', async () => {
+		const started = new DeferredPromise<CancellationToken | undefined>();
+		const finish = new DeferredPromise<void>();
+		const { pane } = createPane(async ({ jql }) => ({
+			issues: [{ id: '1', key: 'DEMO-1', summary: jql === 'project = DEMO' ? 'New result' : 'Old result', status: { id: '1', name: 'To Do' } }],
+		}), 'project = DEMO', async (_, token) => {
+			if (!started.isSettled) {
+				await started.complete(token);
+				await finish.p;
+				return new Map([['DEMO-1', { hasOpenPullRequest: true }]]);
+			}
+			return new Map([['DEMO-1', { hasCommit: true }]]);
+		});
+		const initialRefresh = pane.lastRefresh;
+		const token = await started.p;
+		assert.match(pane.getAccessibleContent(), /Old result, To Do, Development: Loading/);
+		await pane.search();
+		await finish.complete();
+		await initialRefresh;
+		assert.deepStrictEqual([token?.isCancellationRequested, pane.getAccessibleContent().split('\n')[1]], [
+			true, 'DEMO-1: New result, To Do, Development: Commit linked',
+		]);
+	});
+
+	test('keeps issue details available while loading and ignores their result after navigating back', async () => {
+		const listStarted = new DeferredPromise<void>();
+		const detailsStarted = new DeferredPromise<CancellationToken | undefined>();
+		const finish = new DeferredPromise<void>();
+		const issues = ['DEMO-1', 'DEMO-2'].map(key => ({ key, id: key, status: { id: '1', name: 'To Do' } }));
+		const { pane, host } = createPane(async () => ({ issues }), undefined, async (keys, token) => {
+			if (!listStarted.isSettled) {
+				await listStarted.complete();
+				await finish.p;
+			} else if (keys.length === 1) {
+				await detailsStarted.complete(token);
+				await finish.p;
+			}
+			return new Map(keys.map(key => [key, { hasOpenPullRequest: true, hasMergedPullRequest: true }]));
+		});
+		await listStarted.p;
+		const open = (index: number) => host.querySelectorAll('.monaco-list-row')[index].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		open(0);
+		const firstDetailToken = await detailsStarted.p;
+		assert.match(pane.getAccessibleContent(), /DEMO-1[\s\S]*Development: Loading[\s\S]*Issue description/);
+		host.querySelector<HTMLElement>('.jira-action .monaco-button')!.click();
+		await timeout(0);
+		open(1);
+		await finish.complete();
+		await pane.lastRefresh;
+		await timeout(0);
+		assert.ok(firstDetailToken?.isCancellationRequested);
+		assert.match(pane.getAccessibleContent(), /^DEMO-2\n[\s\S]*Development: PR open[\s\S]*Also confirmed: PR merged[\s\S]*Issue description$/);
 	});
 
 	test('keeps status borders visible and removes the glow in high contrast', async () => {

@@ -49,6 +49,7 @@
 }
 
 .jira-issue-card .monaco-icon-name-container,
+.jira-issue-card .monaco-icon-suffix-container,
 .jira-issue-card .monaco-icon-description-container {
 	display: block;
 	overflow: hidden;
@@ -63,6 +64,11 @@
 
 .jira-issue-card > .monaco-icon-label-container > .monaco-icon-description-container > .label-description {
 	margin-inline-start: 0;
+	opacity: 1;
+}
+
+.jira-issue-card > .monaco-icon-label-container > .monaco-icon-suffix-container > .label-suffix {
+	font-size: 0.9em;
 	opacity: 1;
 }
 

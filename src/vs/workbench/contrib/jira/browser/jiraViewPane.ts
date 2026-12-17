@@ -21,8 +21,8 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IJiraService, JiraError } from '../../../../platform/jira/common/jira.js';
-import { readJiraConfiguration } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { isJiraAccountEmail, JiraIssue } from '../../../../platform/jira/common/jiraModels.js';
+import { maxJiraPageSize, readJiraConfiguration } from '../../../../platform/jira/common/jiraConfiguration.js';
+import { isJiraAccountEmail, JiraDevelopmentStatus, JiraIssue } from '../../../../platform/jira/common/jiraModels.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { WorkbenchList } from '../../../../platform/list/browser/listService.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -77,18 +77,54 @@ function issueMetadata(issue: JiraIssue): string {
 	return status ? localize('statusCreated', "{0} \u00b7 Created {1}", status, date) : localize('created', "Created {0}", date);
 }
 
-function issueLabel(issue: JiraIssue): string {
-	const title = issue.issueType?.name ? localize('issueTitleWithType', "{0}, {1}", issueTitle(issue), issue.issueType.name) : issueTitle(issue);
-	const metadata = issueMetadata(issue);
-	return metadata ? localize('issueLabel', "{0}, {1}", title, metadata) : title;
+interface JiraCard extends JiraIssue {
+	readonly development?: JiraDevelopmentStatus;
 }
 
-const issueRenderer: IListRenderer<JiraIssue, IconLabel> = {
+const prCreatedSignal = ['hasPullRequest', localize('prCreated', "PR created")] as const;
+const developmentSignals = [
+	['hasOpenPullRequest', localize('prOpen', "PR open")],
+	['hasMergedPullRequest', localize('prMerged', "PR merged")],
+	prCreatedSignal,
+	['hasCommit', localize('commitLinked', "Commit linked")],
+	['branchCreated', localize('branchCreated', "Branch created")],
+] as const;
+
+function developmentLabel(status: JiraDevelopmentStatus | undefined, detailed = false): string {
+	if (!status) {
+		return localize('developmentLoading', "Development: Loading\u2026");
+	}
+	const known = developmentSignals.filter(([key]) => status[key]);
+	const missing = developmentSignals.filter(([key]) => status[key] === undefined);
+	const activity = known[0]?.[0] === 'hasMergedPullRequest' && status.hasOpenPullRequest === undefined
+		? prCreatedSignal : known[0];
+	const summary = activity?.[1] ?? (missing.length ? localize('developmentUnavailable', "Unavailable") : localize('noDevelopment', "No linked development activity"));
+	const label = localize('development', "Development: {0}", summary);
+	if (!detailed) {
+		return label;
+	}
+	const other = known.filter(signal => signal !== activity);
+	return [
+		label,
+		other.length ? localize('developmentAlsoConfirmed', "Also confirmed: {0}", other.map(([, name]) => name).join(', ')) : undefined,
+		missing.length ? localize('developmentMissing', "Unavailable: {0}", missing.map(([, name]) => name).join(', ')) : undefined,
+	].filter(Boolean).join('\n');
+}
+
+function issueLabel(issue: JiraCard): string {
+	const title = issue.issueType?.name ? localize('issueTitleWithType', "{0}, {1}", issueTitle(issue), issue.issueType.name) : issueTitle(issue);
+	const metadata = issueMetadata(issue);
+	return metadata
+		? localize('issueLabelWithMetadata', "{0}, {1}, {2}", title, metadata, developmentLabel(issue.development))
+		: localize('issueLabel', "{0}, {1}", title, developmentLabel(issue.development));
+}
+
+const issueRenderer: IListRenderer<JiraCard, IconLabel> = {
 	templateId: 'jiraIssue',
 	renderTemplate: container => new IconLabel(container),
 	renderElement: (issue, _index, label) => {
 		const iconPath = issue.issueType?.subtask ? Codicon.typeHierarchySub : issueTypeIcons.get(jiraNameKey(issue.issueType?.name)) ?? Codicon.issues;
-		label.setLabel(issueTitle(issue), issueMetadata(issue), { title: issueLabel(issue), extraClasses: ['jira-issue-card'], iconPath });
+		label.setLabel(issueTitle(issue), developmentLabel(issue.development), { suffix: issueMetadata(issue), title: issueLabel(issue), extraClasses: ['jira-issue-card'], iconPath });
 		label.element.style.setProperty('--jira-card-border', workflowStatuses.get(jiraNameKey(issue.status?.name)) ?? otherBorder);
 	},
 	disposeTemplate: label => label.dispose(),
@@ -110,7 +146,7 @@ export class JiraViewPane extends ViewPane {
 	private message!: HTMLElement;
 	private details!: HTMLElement;
 	private listContainer!: HTMLElement;
-	private list!: WorkbenchList<JiraIssue>;
+	private list!: WorkbenchList<JiraCard>;
 	private button!: Button;
 	private buttonContainer!: HTMLElement;
 	private buttonAction?: PaneButton;
@@ -138,16 +174,17 @@ export class JiraViewPane extends ViewPane {
 		this.root = dom.append(container, dom.$('.jira-pane'));
 		this.message = dom.append(this.root, dom.$('.jira-message', { role: 'status', tabindex: -1 }));
 		this.listContainer = dom.append(this.root, dom.$('.jira-list'));
-		this.list = this._register(this.instantiationService.createInstance(WorkbenchList<JiraIssue>, 'JiraIssues', this.listContainer,
-			{ getHeight: () => 64, getTemplateId: () => issueRenderer.templateId }, [issueRenderer], {
+		this.list = this._register(this.instantiationService.createInstance(WorkbenchList<JiraCard>, 'JiraIssues', this.listContainer,
+			{ getHeight: () => 82, getTemplateId: () => issueRenderer.templateId }, [issueRenderer], {
 				multipleSelectionSupport: false,
+				identityProvider: { getId: issue => issue.id },
 				accessibilityProvider: { getWidgetAriaLabel: () => localize('issues', "Jira issues"), getAriaLabel: issueLabel },
 				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: issueTitle },
 				overrideStyles: this.getLocationBasedColors().listOverrideStyles,
 			}));
 		this._register(this.list.onDidOpen(({ element }) => {
 			if (element) {
-				void this.openIssue(element.key);
+				void this.openIssue(element);
 			}
 		}));
 		this.details = dom.append(this.root, dom.$('.jira-details', { tabindex: 0, role: 'region', 'aria-label': localize('details', "Issue details") }));
@@ -310,7 +347,28 @@ export class JiraViewPane extends ViewPane {
 				this.continuation = page.continuation;
 			} while (query === undefined && this.continuation !== undefined && this.isBodyVisible());
 			this.showResults();
+			await this.loadDevelopment(0, this.list.length, token);
 		}, { label: localize('retry', "Retry"), run: () => this.loadPage() });
+	}
+
+	private async loadDevelopment(start: number, end: number, token: CancellationToken): Promise<void> {
+		for (let i = start; i < end; i += maxJiraPageSize) {
+			const cards = Array.from({ length: Math.min(maxJiraPageSize, end - i) }, (_, offset) => this.list.element(i + offset));
+			const pending = cards.filter(card => !card.development);
+			if (!pending.length) {
+				continue;
+			}
+			let statuses: ReadonlyMap<string, JiraDevelopmentStatus> | undefined;
+			try {
+				statuses = await this.jira.getDevelopmentStatus(pending.map(issue => issue.key), token);
+			} catch (error) {
+				if (!(error instanceof JiraError)) {
+					throw error;
+				}
+			}
+			CancellationToken.throwIfCanceled(token);
+			this.list.splice(i, cards.length, cards.map(card => card.development ? card : { ...card, development: statuses?.get(card.key) ?? {} }));
+		}
 	}
 
 	private showResults(): void {
@@ -343,19 +401,34 @@ export class JiraViewPane extends ViewPane {
 		}
 	}
 
-	private openIssue(key: string): Promise<void> {
+	private openIssue(card: JiraCard): Promise<void> {
 		return this.run(async token => {
-			this.present(localize('loadingIssue', "Loading {0}\u2026", key));
-			const issue = await this.jira.getIssue(key, token);
+			this.present(localize('loadingIssue', "Loading {0}\u2026", card.key));
+			const issue = await this.jira.getIssue(card.key, token);
 			CancellationToken.throwIfCanceled(token);
-			const content = [
+			const content = (development: JiraDevelopmentStatus | undefined) => [
 				localize('status', "Status: {0}", issue.status?.name ?? localize('noStatus', "Not specified")),
+				developmentLabel(development, true),
 				localize('assignee', "Assignee: {0}", issue.assignee?.displayName ?? localize('unassigned', "Unassigned")),
 				localize('project', "Project: {0}", issue.project?.name ?? localize('noProject', "Not specified")),
 				'', issue.description || localize('noDescription', "No description."),
 			].join('\n');
-			this.present(issueTitle(issue), { label: localize('back', "Back to Results"), run: () => { this.showResults(); this.list.domFocus(); } }, content);
-		}, { label: localize('retry', "Retry"), run: () => this.openIssue(key) });
+			this.present(issueTitle(issue), { label: localize('back', "Back to Results"), run: () => this.backToResults() }, content(card.development));
+			if (!card.development) {
+				const index = this.list.indexOf(card);
+				await this.loadDevelopment(index, index + 1, token);
+				CancellationToken.throwIfCanceled(token);
+				this.details.textContent = content(this.list.element(index).development);
+			}
+		}, { label: localize('retry', "Retry"), run: () => this.openIssue(card) });
+	}
+
+	private backToResults(): Promise<void> {
+		return this.run(async token => {
+			this.showResults();
+			this.list.domFocus();
+			await this.loadDevelopment(0, this.list.length, token);
+		}, { label: localize('retry', "Retry"), run: () => this.backToResults() });
 	}
 
 	private connectButton(): PaneButton {

@@ -9,10 +9,11 @@ import { isObject, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { JiraError } from '../../../../platform/jira/common/jira.js';
 import { JiraConfiguration, maxJiraPageSize } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
+import { JiraDevelopmentStatus, JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
 import { IJiraCloudRequestService, isJiraCloudSite, requestJiraJson } from '../../../../platform/jira/common/jiraRequest.js';
 
 const cloudGateway = 'https://api.atlassian.com';
+const issueKeyPattern = /^[a-z][a-z0-9_]*-[1-9]\d*$/i;
 const defaultFields = ['summary', 'created', 'status', 'assignee', 'issueType', 'project', 'description'] as const;
 
 function record(value: unknown): Record<string, unknown> {
@@ -181,7 +182,7 @@ export class JiraApiClient {
 	}
 
 	async getIssue(key: string, token: CancellationToken): Promise<JiraIssue> {
-		if (!/^[a-z][a-z0-9_]*-[1-9]\d*$/i.test(key)) {
+		if (!issueKeyPattern.test(key)) {
 			throw new JiraError('invalidIssueKey');
 		}
 		const url = new URL(`${this.apiBase}/issue/${encodeURIComponent(key)}`);
@@ -189,12 +190,70 @@ export class JiraApiClient {
 		return issue(await this.request(url.href, token), this.config.deployment);
 	}
 
-	async getIssues(search: JiraSearchRequest, accountId: string, token: CancellationToken): Promise<JiraSearchResult> {
+	async getDevelopmentStatus(keys: readonly string[], accountId: string, token: CancellationToken): Promise<ReadonlyMap<string, JiraDevelopmentStatus>> {
+		if (keys.length > maxJiraPageSize || keys.some(key => !issueKeyPattern.test(key))) {
+			throw new JiraError('invalidSearch');
+		}
+		if (!keys.length) {
+			return new Map();
+		}
+		const matches = async (predicate: string) => {
+			const jql = `key in (${keys.join(',')}) AND ${predicate}`;
+			const found = new Set<string>();
+			let complete = false;
+			let continuation: string | undefined;
+			try {
+				do {
+					CancellationToken.throwIfCanceled(token);
+					const page = await this.getIssues({ jql, fields: [], maxResults: keys.length, continuation }, accountId, token, true);
+					for (const issue of page.issues) {
+						found.add(issue.key.toUpperCase());
+					}
+					continuation = page.continuation;
+				} while (continuation !== undefined);
+				complete = true;
+			} catch (error) {
+				if (!(error instanceof JiraError)) {
+					throw error;
+				}
+			}
+			// Preserve matches from completed pages, but never infer absence from an incomplete search.
+			return (key: string) => found.has(key.toUpperCase()) ? true : complete ? false : undefined;
+		};
+		const customSignal = async (id: number | undefined) => {
+			if (id === undefined || !Number.isSafeInteger(id) || id < 1) {
+				return undefined;
+			}
+			const yes = await matches(`cf[${id}] = 1`);
+			const no = keys.some(key => yes(key) === false) ? await matches(`cf[${id}] = 0`) : undefined;
+			return (key: string) => yes(key) ? true : no?.(key) ? false : undefined;
+		};
+		const cloud = this.config.deployment === 'cloud';
+		const fields = this.config.developmentFields?.[this.config.baseUrl];
+		const [commits, prs, open, branch, merged] = await Promise.all([
+			cloud ? matches('development[commits].all > 0') : undefined,
+			cloud ? matches('development[pullrequests].all > 0') : undefined,
+			cloud ? matches('development[pullrequests].open > 0') : undefined,
+			customSignal(fields?.branchCreated),
+			customSignal(fields?.prMerged),
+		]);
+		CancellationToken.throwIfCanceled(token);
+		return new Map(keys.map(key => [key, {
+			branchCreated: branch?.(key), hasCommit: commits?.(key), hasPullRequest: prs?.(key),
+			hasOpenPullRequest: open?.(key), hasMergedPullRequest: merged?.(key),
+		}]));
+	}
+
+	async getIssues(search: JiraSearchRequest, accountId: string, token: CancellationToken, rejectWarnings = false): Promise<JiraSearchResult> {
 		const maxResults = search.maxResults ?? this.config.pageSize;
 		if (!search.jql.trim() || !Number.isInteger(maxResults) || maxResults < 1 || maxResults > maxJiraPageSize) {
 			throw new JiraError('invalidSearch');
 		}
 		const fields = (search.fields ?? defaultFields).map(wireField);
+		if (!fields.length) {
+			// Cloud enhanced search otherwise returns IDs only, but JiraIssue also requires the key.
+			fields.push('key');
+		}
 		const prefix = `${await hashAsync(JSON.stringify([this.apiBase, accountId, search.jql, fields]))}:`;
 		if (search.continuation !== undefined && (!search.continuation.startsWith(prefix) || search.continuation.length === prefix.length)) {
 			throw new JiraError('invalidSearch');
@@ -208,7 +267,7 @@ export class JiraApiClient {
 		const data = record(await this.request(`${this.apiBase}/${cloud ? 'search/jql' : 'search'}`, token, {
 			jql: search.jql, fields, maxResults, ...(cloud ? { nextPageToken: cursor } : { startAt }),
 		}));
-		if (!Array.isArray(data.issues)) {
+		if (!Array.isArray(data.issues) || (rejectWarnings && Array.isArray(data.warningMessages) && data.warningMessages.length)) {
 			throw new JiraError('invalidResponse');
 		}
 		const issues = data.issues.map(entry => issue(entry, this.config.deployment));
