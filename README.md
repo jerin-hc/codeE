@@ -6,7 +6,7 @@ codeE is a personal fork of Code - OSS. You can edit the source, try your change
 
 Select **Jira** beside **Chat** in the editor's secondary sidebar. You can switch back to Chat without closing your agent conversation. If the sidebar is hidden, run **View: Toggle Secondary Side Bar Visibility** from the Command Palette.
 
-For Jira Cloud, set `jira.baseUrl` to `https://your-team.atlassian.net` in user settings. Select **Connect to Jira**, enter your Atlassian email, choose whether your [API token](https://id.atlassian.com/manage-profile/security/api-tokens) has scopes, and paste it into the masked prompt. For Data Center, also set `jira.deployment` to `dataCenter` and use a personal access token instead. The pane opens **My Open Issues**; use **Search Jira Issues** for custom JQL or open a result to read its details. See [setup and credentials](./features/architeture-jira.md) and [Jira pane architecture](./docs/jira-architecture.md).
+For Jira Cloud, set `jira.baseUrl` to `https://your-team.atlassian.net` in user settings. Select **Connect to Jira**, enter your Atlassian email, choose whether your [API token](https://id.atlassian.com/manage-profile/security/api-tokens) has scopes, and paste it into the masked prompt. For Data Center, also set `jira.deployment` to `dataCenter` and use a personal access token instead. The pane opens **My active issues**, showing your To Do, In Progress, Paused, and In Review cards newest created first. Use **Search Jira Issues** for custom JQL or open a card to read its details. See [setup and credentials](./features/architeture-jira.md) and [Jira pane architecture](./docs/jira-architecture.md).
 
 ## Build the app on Apple Silicon
 

@@ -32,6 +32,7 @@ export interface JiraStatus {
 export interface JiraIssueType {
 	readonly id: string;
 	readonly name: string;
+	readonly subtask?: boolean;
 }
 
 export interface JiraProject {
@@ -44,6 +45,8 @@ export interface JiraIssue {
 	readonly id: string;
 	readonly key: string;
 	readonly summary?: string;
+	/** Creation time in milliseconds since the Unix epoch. */
+	readonly created?: number;
 	readonly description?: string;
 	readonly status?: JiraStatus;
 	readonly assignee?: JiraUser;

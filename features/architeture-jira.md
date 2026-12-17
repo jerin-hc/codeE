@@ -2,7 +2,7 @@
 
 # Jira service: architecture and usage
 
-`IJiraService` lets VS Code workbench services search Jira with JQL and fetch an issue by key. It is an internal, read-only integration for Jira Cloud and Jira Data Center, not an extension API. The built-in [Jira pane](../docs/jira-architecture.md) is a consumer: configure the site in user settings, then use **Connect to Jira** in the pane or provision credentials from trusted workbench code.
+The **Jira** tab in the editor's secondary sidebar lets you search issues with JQL and read issue details without leaving the workbench. To get started, [configure the site](#configure-the-site), then [connect from the Jira pane](#connect-from-the-jira-pane). The pane uses `IJiraService`, an internal, read-only workbench service for Jira Cloud and Jira Data Center, not an extension API.
 
 ## Architecture
 
@@ -16,10 +16,12 @@ Workbench consumer
 
 | Source | Responsibility |
 | --- | --- |
+| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, and `getIssue`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for view registration and accessibility. |
 | [`jira.ts`](../src/vs/platform/jira/common/jira.ts) and [`jiraModels.ts`](../src/vs/platform/jira/common/jiraModels.ts) | The public service identifier, method signatures, `JiraError`, and normalized issue, user, and search types. Consumers import from this layer. |
 | [`jiraConfiguration.ts`](../src/vs/platform/jira/common/jiraConfiguration.ts) | Defines the settings schema and validates the site, page size, and timeout. |
 | [`jiraService.ts`](../src/vs/workbench/contrib/jira/common/jiraService.ts) | Resolves the configured site for each operation. Uses `IConfigurationService` and `ISecretStorageService` to keep credentials separate from settings. |
-| [`jiraApiClient.ts`](../src/vs/workbench/contrib/jira/common/jiraApiClient.ts) | Selects the deployment-specific endpoints, sends cancellable requests, and translates responses and errors. Only this layer handles Jira's wire format. |
+| [`jiraApiClient.ts`](../src/vs/workbench/contrib/jira/common/jiraApiClient.ts) | Selects the deployment-specific endpoints and maps Jira responses and pagination into the shared models. |
+| [`jiraRequest.ts`](../src/vs/platform/jira/common/jiraRequest.ts) and [`jiraRequestIpc.ts`](../src/vs/platform/jira/common/jiraRequestIpc.ts) | Restrict Cloud API-token requests to supported Atlassian endpoints, enforce request timeouts, and carry results or typed errors back from the desktop shared process. |
 | [`jira.contribution.ts`](../src/vs/workbench/contrib/jira/common/jira.contribution.ts) | Registers the settings and `registerSingleton(IJiraService, JiraService, InstantiationType.Delayed)`. The [existing Jira entry point](../src/vs/workbench/contrib/jira/browser/jira.contribution.ts) imports it for both desktop and web. Registration makes no network request. |
 
 | Deployment | API base | Search | Account and individual issue |
@@ -32,7 +34,7 @@ Requests run locally, not on the remote workspace host. On desktop, Cloud API-to
 
 ## Configure the site
 
-1. In the **default profile's user `settings.json`**, add the Jira site. Cloud is the default deployment. This is an application setting; do not put it in the repository's `.vscode/settings.json`.
+1. Open the **default profile's user `settings.json`**. Use **Open Jira Settings** in an unconfigured Jira pane, or run **Preferences: Open User Settings (JSON)** from the Command Palette in the default profile. For Cloud, `jira.baseUrl` is the only required setting. Use the `https://your-team.atlassian.net` site root, not a board or issue URL. Do not use the repository's `.vscode/settings.json`.
 
    ```json
    {
@@ -43,13 +45,28 @@ Requests run locally, not on the remote workspace host. On desktop, Cloud API-to
 2. For Data Center, use `"jira.deployment": "dataCenter"` and the installation URL, for example `"jira.baseUrl": "https://jira.example.org/jira"`. For either deployment, use the HTTPS **site URL**, not a REST endpoint. Do not include credentials, a query, or a fragment.
 3. Optionally set `jira.pageSize` (default `50`, range `1`–`100`) or `jira.requestTimeoutMs` (default `30000`, range `1`–`120000`). The timeout applies to each HTTP request, including reading its response.
 
-## Provision credentials
+On macOS, the default file is `~/Library/Application Support/code-oss-dev/User/settings.json` when running `scripts/code.sh`, or `~/Library/Application Support/Code - OSS/User/settings.json` in the packaged app. If you launched with `--user-data-dir`, use **Open Jira Settings** rather than guessing the path.
 
-For **Cloud**, create an [Atlassian account API token](https://id.atlassian.com/manage-profile/security/api-tokens). Prefer a scoped token with permission to read the current user and Jira issues. In **Connect to Jira**, enter the email of the account that created the token. Choose **API Token With Scopes** if you selected scopes when you created it, or **API Token Without Scopes** otherwise. For scoped tokens the client looks up the Cloud ID at `/_edge/tenant_info` without credentials. It does not try the token against a different endpoint if verification fails. For **Data Center**, use a [personal access token](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html) for an account that can browse the intended projects; no email is needed.
+## Connect from the Jira pane
 
-Check the displayed site and paste the token, without a prefix, in the masked prompt. The pane opens **My Open Issues** once connected. Never put credentials in `settings.json`, source code, or logs. Existing provisioned OAuth credentials remain usable; the pane does not acquire or renew OAuth tokens.
+**Jira Cloud uses your Atlassian account email and an API token.** There is no `jira.email` or `jira.apiToken` settings key. Create the token on the [Atlassian account API tokens page](https://id.atlassian.com/manage-profile/security/api-tokens). Prefer a scoped token that can read the current user and Jira issues.
 
-Alternatively, pass the token value in memory from trusted provisioning code with an injected `IJiraService`:
+1. Select **Jira → Connect to Jira** and check the site shown in the prompt.
+2. Type the email of the Atlassian account that created the token in the first prompt and press **Enter** (**Return** on macOS).
+3. Choose **API Token With Scopes** if you selected scopes when creating the token, or **API Token Without Scopes** otherwise.
+4. Paste the API token into the masked prompt and press **Enter**. Do not enter your account password or add a `Basic` or `Bearer` prefix.
+
+The service sends the email and token using HTTP Basic authentication over HTTPS. For a scoped token, it first discovers the Cloud ID at `/_edge/tenant_info` **without credentials**, then authenticates at the Atlassian API gateway. An unscoped token authenticates directly at the configured site. In both cases, the service verifies `/myself` before saving the credentials in secret storage. If Jira rejects the credentials, check the account email, token type, and expiry; the client does not retry the token against the other endpoint.
+
+**Jira Data Center** asks only for a [personal access token](https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html) and sends it as a bearer token. If you expected the Cloud email prompt but see only a token prompt, check that `jira.deployment` is not set to `dataCenter`. If the prompt explicitly asks for a *Cloud OAuth access token*, rebuild and relaunch the updated app. Existing stored OAuth credentials remain usable, but the pane does not start an OAuth sign-in or renew tokens.
+
+## Browse issues
+
+After connecting, **My active issues** lists your assigned To Do, In Progress, Paused, and In Review issues, newest created first. Each card shows the status and creation date, with a different neon border for each status. Use **Search Jira Issues** for custom JQL and **Load More** for its next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its read-only details; **Back to Results** restores the list without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
+
+## Provision credentials from workbench code
+
+Trusted code with an injected `IJiraService` can pass the Cloud credentials in memory instead of using the pane:
 
 ```typescript
 async function provisionCloud(jira: IJiraService, site: JiraSite, email: string, apiToken: string, scoped: boolean, token: CancellationToken): Promise<void> {
@@ -95,6 +112,6 @@ class ProjectIssueReader {
 
 To fetch one issue, call `getIssue('DEMO-123', token)`. For a single search page, call `jira.getIssues({ jql: 'project = DEMO' }, token)`. `maxResults` controls the **page size**, not the total number of matches. To continue, pass the returned `continuation` unchanged with the same site, account, JQL, and fields. Stop when it is absent; do not rely on `total`, which Cloud search does not return.
 
-Every `JiraIssue` has an `id` and `key`. The selectable fields are `summary`, `description`, `status`, `assignee`, `issueType`, and `project`. Treat them as optional: a field may not have been requested, or the issue may have no value for it. Descriptions are plain text, including those converted from Atlassian Document Format.
+Every `JiraIssue` has an `id` and `key`. The selectable fields are `summary`, `created` (Unix time in milliseconds), `description`, `status`, `assignee`, `issueType`, and `project`. Treat them as optional: a field may not have been requested, or the issue may have no value for it. Descriptions are plain text, including those converted from Atlassian Document Format.
 
 **Failures:** Branch on `JiraError.code`, not the localized message. `credentials` means no usable credential is stored; `authentication` means the credential was rejected or the account no longer matches. `permission` means access was denied, while `notFound` can mean missing **or** not visible. A `rateLimited` error may include `retryAfterSeconds`; the client does not retry automatically. Pass the caller's `CancellationToken` through searches and lookups: cancellation propagates as a VS Code cancellation error, distinct from a Jira `timeout`.

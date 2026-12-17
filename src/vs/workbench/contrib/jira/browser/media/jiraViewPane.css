@@ -24,8 +24,50 @@
 }
 
 .jira-pane .monaco-list-row {
-	padding-inline: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size120);
 	box-sizing: border-box;
+}
+
+.monaco-icon-label.jira-issue-card {
+	box-sizing: border-box;
+	height: 100%;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: var(--vscode-spacing-size60);
+	align-content: center;
+	align-items: start;
+	padding-inline: var(--vscode-spacing-size100);
+	border: var(--vscode-strokeThickness) solid var(--jira-card-border);
+	border-radius: var(--vscode-cornerRadius-large);
+	box-shadow: 0 0 6px color-mix(in srgb, var(--jira-card-border) 45%, transparent);
+	line-height: 1.4;
+}
+
+.jira-issue-card > .monaco-icon-label-iconpath {
+	height: var(--vscode-codiconFontSize);
+	margin: 0;
+}
+
+.jira-issue-card .monaco-icon-name-container,
+.jira-issue-card .monaco-icon-description-container {
+	display: block;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.jira-issue-card .monaco-icon-name-container {
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.jira-issue-card > .monaco-icon-label-container > .monaco-icon-description-container > .label-description {
+	margin-inline-start: 0;
+	opacity: 1;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .jira-issue-card {
+	box-shadow: none;
 }
 
 .jira-pane .jira-details {

@@ -9,11 +9,11 @@ import { isObject, isUndefinedOrNull } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { JiraError } from '../../../../platform/jira/common/jira.js';
 import { JiraConfiguration, maxJiraPageSize } from '../../../../platform/jira/common/jiraConfiguration.js';
-import { JiraIssue, JiraSearchRequest, JiraSearchResult, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
+import { JiraIssue, JiraIssueType, JiraSearchRequest, JiraSearchResult, JiraUser } from '../../../../platform/jira/common/jiraModels.js';
 import { IJiraCloudRequestService, isJiraCloudSite, requestJiraJson } from '../../../../platform/jira/common/jiraRequest.js';
 
 const cloudGateway = 'https://api.atlassian.com';
-const defaultFields = ['summary', 'status', 'assignee', 'issueType', 'project', 'description'] as const;
+const defaultFields = ['summary', 'created', 'status', 'assignee', 'issueType', 'project', 'description'] as const;
 
 function record(value: unknown): Record<string, unknown> {
 	if (!isObject(value)) {
@@ -50,6 +50,15 @@ function integer(value: unknown): number {
 function named(value: unknown): { id: string; name: string } {
 	const entry = record(value);
 	return { id: identifier(entry.id), name: text(entry.name) };
+}
+
+function issueType(value: unknown): JiraIssueType {
+	const entry = record(value);
+	const subtask = entry.subtask ?? undefined;
+	if (subtask !== undefined && typeof subtask !== 'boolean') {
+		throw new JiraError('invalidResponse');
+	}
+	return { ...named(entry), subtask };
 }
 
 function user(value: unknown, deployment: JiraConfiguration['deployment']): JiraUser {
@@ -91,10 +100,17 @@ function issue(value: unknown, deployment: JiraConfiguration['deployment']): Jir
 		id: identifier(entry.id),
 		key: identifier(entry.key),
 		summary: optional(fields.summary, text),
+		created: optional(fields.created, value => {
+			const timestamp = Date.parse(text(value));
+			if (!Number.isFinite(timestamp)) {
+				throw new JiraError('invalidResponse');
+			}
+			return timestamp;
+		}),
 		description: optional(fields.description, descriptionText),
 		status: optional(fields.status, named),
 		assignee: optional(fields.assignee, assignee => user(assignee, deployment)),
-		issueType: optional(fields.issuetype, named),
+		issueType: optional(fields.issuetype, issueType),
 		project: optional(fields.project, project => ({ ...named(project), key: identifier(record(project).key) })),
 	};
 }

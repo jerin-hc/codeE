@@ -8,8 +8,11 @@ import { Button } from '../../../../base/browser/ui/button/button.js';
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { IListRenderer } from '../../../../base/browser/ui/list/list.js';
 import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { safeIntl } from '../../../../base/common/date.js';
 import { Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { regionalLocale } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -25,6 +28,7 @@ import { WorkbenchList } from '../../../../platform/list/browser/listService.js'
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { asCssVariable, contrastBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
@@ -32,21 +36,61 @@ import { IPreferencesService } from '../../../services/preferences/common/prefer
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import './media/jiraViewPane.css';
 
-const defaultQuery = 'assignee = currentUser() AND resolution IS EMPTY ORDER BY updated DESC';
+const defaultQuery = 'assignee = currentUser() AND statusCategory != Done ORDER BY created DESC, key ASC';
+const createdDateFormat = safeIntl.DateTimeFormat(regionalLocale, { dateStyle: 'medium' });
 export const jiraHasCredentials = new RawContextKey<boolean>('jiraHasCredentials', false);
+
+function cardBorder(id: string, neon: string, description: string): string {
+	return asCssVariable(registerColor(id, { dark: neon, light: neon, hcDark: contrastBorder, hcLight: contrastBorder }, description));
+}
+
+const otherBorder = cardBorder('jira.issueBorder', '#FF10F0', localize('issueBorder', "Card border for Jira issues without a workflow-specific color."));
+const workflowStatuses = new Map([
+	['todo', cardBorder('jira.toDoBorder', '#1F51FF', localize('toDoBorder', "Card border for To Do Jira issues."))],
+	['inprogress', cardBorder('jira.inProgressBorder', '#00FFFF', localize('inProgressBorder', "Card border for In Progress Jira issues."))],
+	['paused', cardBorder('jira.pausedBorder', '#FF5F1F', localize('pausedBorder', "Card border for Paused Jira issues."))],
+	['inreview', cardBorder('jira.inReviewBorder', '#BC13FE', localize('inReviewBorder', "Card border for In Review Jira issues."))],
+]);
+
+const issueTypeIcons = new Map([
+	['task', Codicon.tasklist],
+	['subtask', Codicon.typeHierarchySub],
+	['story', Codicon.bookmark],
+	['bug', Codicon.bug],
+	['epic', Codicon.zap],
+]);
+
+function jiraNameKey(name: string | undefined): string {
+	return name?.toLowerCase().replace(/[\s-]/g, '') ?? '';
+}
 
 function issueTitle(issue: JiraIssue): string {
 	return issue.summary ? localize('issueTitle', "{0}: {1}", issue.key, issue.summary) : issue.key;
 }
 
+function issueMetadata(issue: JiraIssue): string {
+	const status = issue.status?.name;
+	if (issue.created === undefined) {
+		return status ?? '';
+	}
+	const date = createdDateFormat.value.format(issue.created);
+	return status ? localize('statusCreated', "{0} \u00b7 Created {1}", status, date) : localize('created', "Created {0}", date);
+}
+
 function issueLabel(issue: JiraIssue): string {
-	return issue.status ? localize('issueLabel', "{0}, {1}", issueTitle(issue), issue.status.name) : issueTitle(issue);
+	const title = issue.issueType?.name ? localize('issueTitleWithType', "{0}, {1}", issueTitle(issue), issue.issueType.name) : issueTitle(issue);
+	const metadata = issueMetadata(issue);
+	return metadata ? localize('issueLabel', "{0}, {1}", title, metadata) : title;
 }
 
 const issueRenderer: IListRenderer<JiraIssue, IconLabel> = {
 	templateId: 'jiraIssue',
 	renderTemplate: container => new IconLabel(container),
-	renderElement: (issue, _index, label) => label.setLabel(issueTitle(issue), issue.status?.name, { title: issueLabel(issue) }),
+	renderElement: (issue, _index, label) => {
+		const iconPath = issue.issueType?.subtask ? Codicon.typeHierarchySub : issueTypeIcons.get(jiraNameKey(issue.issueType?.name)) ?? Codicon.issues;
+		label.setLabel(issueTitle(issue), issueMetadata(issue), { title: issueLabel(issue), extraClasses: ['jira-issue-card'], iconPath });
+		label.element.style.setProperty('--jira-card-border', workflowStatuses.get(jiraNameKey(issue.status?.name)) ?? otherBorder);
+	},
 	disposeTemplate: label => label.dispose(),
 };
 
@@ -59,7 +103,7 @@ export class JiraViewPane extends ViewPane {
 	private readonly operation = this._register(new DisposableStore());
 	private readonly queryPrompt = this._register(new DisposableStore());
 	private readonly hasCredentials = jiraHasCredentials.bindTo(this.scopedContextKeyService);
-	private query = defaultQuery;
+	private query: string | undefined;
 	private continuation: string | undefined;
 	private needsRefresh = true;
 	private root!: HTMLElement;
@@ -95,7 +139,7 @@ export class JiraViewPane extends ViewPane {
 		this.message = dom.append(this.root, dom.$('.jira-message', { role: 'status', tabindex: -1 }));
 		this.listContainer = dom.append(this.root, dom.$('.jira-list'));
 		this.list = this._register(this.instantiationService.createInstance(WorkbenchList<JiraIssue>, 'JiraIssues', this.listContainer,
-			{ getHeight: () => 22, getTemplateId: () => issueRenderer.templateId }, [issueRenderer], {
+			{ getHeight: () => 64, getTemplateId: () => issueRenderer.templateId }, [issueRenderer], {
 				multipleSelectionSupport: false,
 				accessibilityProvider: { getWidgetAriaLabel: () => localize('issues', "Jira issues"), getAriaLabel: issueLabel },
 				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: issueTitle },
@@ -124,7 +168,7 @@ export class JiraViewPane extends ViewPane {
 				this.operation.clear();
 				this.queryPrompt.clear();
 				if (e.affectsConfiguration('jira.baseUrl') || e.affectsConfiguration('jira.deployment')) {
-					this.query = defaultQuery;
+					this.query = undefined;
 					this.hasCredentials.reset();
 				}
 				this.clearResults();
@@ -246,27 +290,31 @@ export class JiraViewPane extends ViewPane {
 
 	private loadPage(): Promise<void> {
 		return this.run(async token => {
-			this.present(localize('loading', "Loading Jira issues\u2026"));
-			const page = await this.jira.getIssues({ jql: this.query, fields: ['summary', 'status'], continuation: this.continuation }, token).catch(error => {
-				// A response from Jira means a stored credential was used, even if the request was rejected.
-				if (!token.isCancellationRequested && error instanceof JiraError && error.status !== undefined) {
-					this.hasCredentials.set(true);
+			const query = this.query;
+			do {
+				this.present(localize('loading', "Loading Jira issues\u2026"));
+				const page = await this.jira.getIssues({ jql: query ?? defaultQuery, fields: ['summary', 'status', 'created', 'issueType'], continuation: this.continuation }, token).catch(error => {
+					// A response from Jira means a stored credential was used, even if the request was rejected.
+					if (!token.isCancellationRequested && error instanceof JiraError && error.status !== undefined) {
+						this.hasCredentials.set(true);
+					}
+					throw error;
+				});
+				CancellationToken.throwIfCanceled(token);
+				this.hasCredentials.set(true);
+				const issues = query === undefined ? page.issues.filter(issue => workflowStatuses.has(jiraNameKey(issue.status?.name))) : page.issues;
+				this.list.splice(this.list.length, 0, issues);
+				if (this.list.length && !this.list.getFocus().length) {
+					this.list.setFocus([0]);
 				}
-				throw error;
-			});
-			CancellationToken.throwIfCanceled(token);
-			this.hasCredentials.set(true);
-			this.list.splice(this.list.length, 0, page.issues);
-			if (this.list.length && !this.list.getFocus().length) {
-				this.list.setFocus([0]);
-			}
-			this.continuation = page.continuation;
+				this.continuation = page.continuation;
+			} while (query === undefined && this.continuation !== undefined && this.isBodyVisible());
 			this.showResults();
 		}, { label: localize('retry', "Retry"), run: () => this.loadPage() });
 	}
 
 	private showResults(): void {
-		const title = this.query === defaultQuery ? localize('myIssues', "My Open Issues") : this.query;
+		const title = this.query ?? localize('myIssues', "My active issues");
 		const message = this.list.length || this.continuation !== undefined
 			? localize('results', "{0} ({1})", title, this.list.length)
 			: localize('empty', "{0}: No issues found.", title);
@@ -281,11 +329,11 @@ export class JiraViewPane extends ViewPane {
 		try {
 			const query = await this.quickInput.input({
 				title: localize('search', "Search Jira Issues"),
-				prompt: localize('query', "Enter a JQL query, or leave it empty for My Open Issues."),
+				prompt: localize('query', "Enter a JQL query, or leave it empty to see your active issues, newest created first."),
 				value: this.query,
 			}, token);
 			if (!token.isCancellationRequested && query !== undefined) {
-				this.query = query.trim() || defaultQuery;
+				this.query = query.trim() || undefined;
 				await this.refresh();
 			}
 		} finally {
@@ -361,7 +409,7 @@ export class JiraViewPane extends ViewPane {
 			this.present(localize('disconnecting', "Disconnecting from {0}\u2026", site.baseUrl));
 			await this.jira.clearCredentials(site);
 			CancellationToken.throwIfCanceled(token);
-			this.query = defaultQuery;
+			this.query = undefined;
 			this.present(localize('disconnected', "Disconnected from {0}.", site.baseUrl), this.connectButton());
 		}, { label: localize('retry', "Retry"), run: () => this.disconnect() });
 	}
