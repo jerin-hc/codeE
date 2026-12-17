@@ -8,11 +8,13 @@ import { Button } from '../../../../base/browser/ui/button/button.js';
 import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.js';
 import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
+import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
 import { Action } from '../../../../base/common/actions.js';
 import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../base/common/date.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { regionalLocale } from '../../../../base/common/platform.js';
@@ -20,6 +22,8 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
 import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
+import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -33,13 +37,16 @@ import { WorkbenchObjectTree } from '../../../../platform/list/browser/listServi
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
-import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable, contrastBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
+import { IChatWidgetService } from '../../chat/browser/chat.js';
+import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
+import { ChatConfiguration, ChatModeKind } from '../../chat/common/constants.js';
 import { getJiraIssueAncestors, jiraCardFields, jiraHierarchyFields } from '../common/jiraIssueHierarchy.js';
 import './media/jiraViewPane.css';
 
@@ -47,6 +54,10 @@ const defaultQuery = 'assignee = currentUser() AND statusCategory != Done ORDER 
 const createdDateFormat = safeIntl.DateTimeFormat(regionalLocale, { dateStyle: 'medium' });
 const commentDateFormat = safeIntl.DateTimeFormat(regionalLocale, { dateStyle: 'medium', timeStyle: 'short' });
 export const jiraHasCredentials = new RawContextKey<boolean>('jiraHasCredentials', false);
+const addToAgentWhen = ContextKeyExpr.and(
+	ChatContextKeys.enabled, ChatContextKeys.Setup.hidden.negate(), ChatContextKeys.Setup.disabledInWorkspace.negate(),
+	ContextKeyExpr.not(`config.${ChatAIDisabledSettingId}`), ContextKeyExpr.has(`config.${ChatConfiguration.AgentEnabled}`),
+)!;
 
 function cardBorder(id: string, dark: string, light: string, description: string): string {
 	return asCssVariable(registerColor(id, { dark, light, hcDark: contrastBorder, hcLight: contrastBorder }, description));
@@ -62,6 +73,13 @@ const statusCategories = new Map([
 
 function issueTitle(issue: JiraIssue): string {
 	return issue.summary ? localize('issueTitle', "{0}: {1}", issue.key, issue.summary) : issue.key;
+}
+
+function issueBrowseUrl(configuration: IConfigurationService, key: string): string {
+	if (!isJiraIssueKey(key)) {
+		throw new JiraError('invalidIssueKey');
+	}
+	return `${readJiraConfiguration(configuration).baseUrl}/browse/${encodeURIComponent(key)}`;
 }
 
 function issueMetadata(issue: JiraIssue): string {
@@ -139,11 +157,7 @@ class JiraIssueCard extends Disposable {
 		this.label = this._register(new IconLabel(this.container));
 		this.openInWeb = this._register(new Action('jira.openInWeb', '', ThemeIcon.asClassName(Codicon.globe), true, async () => {
 			const key = this.key;
-			if (!isJiraIssueKey(key)) {
-				throw new JiraError('invalidIssueKey');
-			}
-			const { baseUrl } = readJiraConfiguration(configurationService);
-			if (!await openerService.open(`${baseUrl}/browse/${encodeURIComponent(key)}`, { openExternal: true, fromUserGesture: true })) {
+			if (!await openerService.open(issueBrowseUrl(configurationService, key), { openExternal: true, fromUserGesture: true })) {
 				throw new Error(localize('openIssueFailed', "Could not open {0} in your browser.", key));
 			}
 		}));
@@ -201,6 +215,7 @@ interface PaneButton {
 
 export class JiraViewPane extends ViewPane {
 	private readonly operation = this._register(new DisposableStore());
+	private readonly detailControls = this._register(new DisposableStore());
 	private readonly queryPrompt = this._register(new DisposableStore());
 	private readonly hasCredentials = jiraHasCredentials.bindTo(this.scopedContextKeyService);
 	private query: string | undefined;
@@ -231,6 +246,9 @@ export class JiraViewPane extends ViewPane {
 		@IJiraService private readonly jira: IJiraService,
 		@IQuickInputService private readonly quickInput: IQuickInputService,
 		@IPreferencesService private readonly preferences: IPreferencesService,
+		@IChatWidgetService private readonly chatWidgets: IChatWidgetService,
+		@ICommandService private readonly commands: ICommandService,
+		@INotificationService private readonly notifications: INotificationService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 	}
@@ -329,6 +347,7 @@ export class JiraViewPane extends ViewPane {
 		const focusLeavingList = dom.isAncestorOfActiveElement(this.listContainer) && (!this.cards.size || details !== undefined);
 		const focusLeavingDetails = (dom.isAncestorOfActiveElement(this.details) || dom.isAncestorOfActiveElement(this.backContainer)) && details === undefined;
 		const focusLeavingButton = dom.isAncestorOfActiveElement(this.buttonContainer) && !action;
+		this.detailControls.clear();
 		this.message.textContent = message;
 		dom.reset(this.details, details ?? '');
 		this.details.hidden = details === undefined;
@@ -534,8 +553,12 @@ export class JiraViewPane extends ViewPane {
 				'', issue.description || localize('noDescription', "No description."),
 			].join('\n');
 			const fields = dom.$('div', {}, content(card.development));
-			const comments = dom.$('div', {}, localize('loadingComments', "Loading comments\u2026"));
-			this.present(issueTitle(issue), undefined, dom.$('div', {}, fields, dom.$('section', {}, dom.$('h3', {}, localize('comments', "Comments")), comments)));
+			const details = dom.$('div', {}, fields);
+			this.present(issueTitle(issue), undefined, details);
+			if (issue.issueType?.subtask || /^(?:sub[ -]?task|task|bug)$/i.test(issue.issueType?.name.trim() ?? '')) {
+				this.renderAddToAgent(issue, details);
+			}
+			const section = dom.append(details, dom.$('section', {}, dom.$('h3', {}, localize('comments', "Comments"))));
 			const updateDevelopment = async () => {
 				if (!card.development) {
 					await this.loadDevelopment([card], token);
@@ -543,8 +566,106 @@ export class JiraViewPane extends ViewPane {
 					fields.textContent = content(card.development);
 				}
 			};
-			await Promise.all([updateDevelopment(), this.loadComments(issue.key, comments, token)]);
+			await Promise.all([updateDevelopment(), this.renderComments(issue.key, section)]);
 		}, { label: localize('retry', "Retry"), run: () => this.openIssue(card) });
+	}
+
+	private renderAddToAgent(issue: JiraIssue, details: HTMLElement): void {
+		const container = dom.append(details, dom.$('div'));
+		const button = this.detailControls.add(new Button(container, { ...defaultButtonStyles, secondary: true }));
+		button.label = localize('addToAgent', "Add to Agent");
+		const keys = new Set(addToAgentWhen.keys());
+		this.detailControls.add(Event.runAndSubscribe(Event.filter(this.contextKeyService.onDidChangeContext, e => e.affectsSome(keys)), () => {
+			const visible = this.contextKeyService.contextMatchesRules(addToAgentWhen);
+			if (!visible && dom.isAncestorOfActiveElement(container)) {
+				this.details.focus();
+			}
+			container.hidden = !visible;
+		}));
+		const token = cancelOnDispose(this.detailControls);
+		this.detailControls.add(button.onDidClick(async () => {
+			if (container.hidden) {
+				return;
+			}
+			button.enabled = false;
+			try {
+				const url = issueBrowseUrl(this.configurationService, issue.key);
+				const widget = await this.chatWidgets.revealChatView();
+				if (token.isCancellationRequested || container.hidden) {
+					return;
+				}
+				if (!widget) {
+					throw new Error(localize('agentUnavailable', "Agent chat is unavailable."));
+				}
+				if (widget.input.currentModeKind !== ChatModeKind.Agent) {
+					if (!widget.supportsChangingModes || !widget.viewModel || !widget.input.currentChatModesObs.get().findModeById(ChatModeKind.Agent)) {
+						throw new Error(localize('agentModeUnavailable', "Agent mode is unavailable in this chat."));
+					}
+					await this.commands.executeCommand('workbench.action.chat.toggleAgentMode', { modeId: ChatModeKind.Agent, sessionResource: widget.viewModel.sessionResource });
+				}
+				if (token.isCancellationRequested || container.hidden || widget.input.currentModeKind !== ChatModeKind.Agent) {
+					return;
+				}
+				widget.attachmentModel.addContext({
+					kind: 'generic', id: `jira:${url}`, name: issue.key, icon: Codicon.issues,
+					value: [issueTitle(issue), url, issue.description].filter(Boolean).join('\n\n'),
+				});
+				widget.focusInput();
+			} catch (error) {
+				this.notifications.error(localize('addToAgentFailed', "Could not add {0} to Agent. {1}", issue.key, toErrorMessage(error)));
+			} finally {
+				if (!token.isCancellationRequested) {
+					button.enabled = true;
+				}
+			}
+		}));
+	}
+
+	private renderComments(key: string, section: HTMLElement): Promise<void> {
+		const comments = dom.append(section, dom.$('div', {}, localize('loadingComments', "Loading comments\u2026")));
+		const read = this.detailControls.add(new DisposableStore());
+		const refreshComments = () => {
+			read.clear();
+			return this.loadComments(key, comments, cancelOnDispose(read));
+		};
+
+		const composer = dom.append(section, dom.$('.jira-comment-composer'));
+		const inputId = `${this.id}-comment`;
+		dom.append(composer, dom.$('label', { for: inputId }, localize('addComment', "Add a comment")));
+		const input = this.detailControls.add(new InputBox(composer, undefined, {
+			flexibleHeight: true, flexibleMaxHeight: 160, inputBoxStyles: defaultInputBoxStyles,
+		}));
+		input.inputElement.id = inputId;
+		const post = this.detailControls.add(new Button(composer, { ...defaultButtonStyles, disabled: true }));
+		post.label = localize('postComment', "Post Comment");
+		const feedback = dom.append(composer, dom.$('div', { role: 'status' }));
+		const token = cancelOnDispose(this.detailControls);
+		const updateButton = () => post.enabled = !input.inputElement.readOnly && !!input.value.trim();
+		this.detailControls.add(input.onDidChange(updateButton));
+		this.detailControls.add(post.onDidClick(async () => {
+			input.inputElement.readOnly = true;
+			updateButton();
+			feedback.textContent = localize('postingComment', "Posting comment\u2026");
+			try {
+				await this.jira.addComment(key, input.value, token);
+			} catch (error) {
+				if (!token.isCancellationRequested) {
+					feedback.textContent = localize('postCommentFailed', "Jira did not confirm the post. {0} Check the issue before trying again.", toErrorMessage(error));
+				}
+				return;
+			} finally {
+				if (!token.isCancellationRequested) {
+					input.inputElement.readOnly = false;
+					updateButton();
+				}
+			}
+			if (!token.isCancellationRequested) {
+				input.value = '';
+				feedback.textContent = localize('commentPosted', "Comment posted.");
+				await refreshComments();
+			}
+		}));
+		return refreshComments();
 	}
 
 	private async loadComments(key: string, container: HTMLElement, token: CancellationToken): Promise<void> {
@@ -562,7 +683,9 @@ export class JiraViewPane extends ViewPane {
 				dom.append(container, dom.$('p', {}, dom.$('strong', {}, byline), '\n', comment.body));
 			}
 		} catch (error) {
-			CancellationToken.throwIfCanceled(token);
+			if (token.isCancellationRequested) {
+				return;
+			}
 			if (!(error instanceof JiraError)) {
 				throw error;
 			}

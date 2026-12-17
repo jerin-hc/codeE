@@ -10,10 +10,13 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IJiraService, JiraError } from '../../../../../platform/jira/common/jira.js';
-import { JiraSearchRequest } from '../../../../../platform/jira/common/jiraModels.js';
+import { JiraIssueType, JiraSearchRequest } from '../../../../../platform/jira/common/jiraModels.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { asCssVariableName } from '../../../../../platform/theme/common/colorUtils.js';
@@ -22,6 +25,12 @@ import { IViewDescriptorService, ViewContainerLocation } from '../../../../commo
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { ChatAttachmentModel } from '../../../chat/browser/attachments/chatAttachmentModel.js';
+import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
+import { ChatInputPart } from '../../../chat/browser/widget/input/chatInputPart.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
+import { ChatModeKind } from '../../../chat/common/constants.js';
 import { JiraViewPane } from '../../browser/jiraViewPane.js';
 
 class TestJiraViewPane extends JiraViewPane {
@@ -39,16 +48,18 @@ class TestJiraViewPane extends JiraViewPane {
 suite('JiraViewPane', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map(), getComments: IJiraService['getComments'] = async () => []) {
-		const services = workbenchInstantiationService({ configurationService: () => new TestConfigurationService({
+	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map(), getComments: IJiraService['getComments'] = async () => [], addComment?: IJiraService['addComment']) {
+		const configuration = new TestConfigurationService({
 			jira: { deployment: 'dataCenter', baseUrl: 'https://jira.example.org/team/', pageSize: 50, requestTimeoutMs: 1000 },
-		}) }, store);
+			chat: { agent: { enabled: true } },
+		});
+		const services = workbenchInstantiationService({ configurationService: () => configuration, contextKeyService: () => store.add(new ContextKeyService(configuration)) }, store);
 		const opened: Parameters<IOpenerService['open']>[] = [];
 		services.stub(IOpenerService, { open: async (...args) => { opened.push(args); return true; } });
 		services.stub(IViewDescriptorService, { getViewLocationById: () => ViewContainerLocation.AuxiliaryBar, onDidChangeLocation: Event.None });
 		services.stub(IPreferencesService, {});
 		services.stub(IQuickInputService, { input: async () => query });
-		services.stub(IJiraService, { getIssues, getDevelopmentStatus, getComments, getIssue: async key => ({ id: key, key, description: 'Issue description' }) });
+		services.stub(IJiraService, { getIssues, getDevelopmentStatus, getComments, addComment, getIssue: async key => ({ id: key, key, description: 'Issue description' }) });
 		const host = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 		store.add(toDisposable(() => host.remove()));
 		host.style.height = '440px';
@@ -56,7 +67,7 @@ suite('JiraViewPane', () => {
 		const pane = store.add(services.createInstance(TestJiraViewPane, { id: 'testJira', title: 'Jira' }));
 		pane.renderBody(host);
 		pane.setVisible(true);
-		return { pane, host, opened };
+		return { pane, host, opened, services };
 	}
 
 	async function openPane(...args: Parameters<typeof createPane>) {
@@ -280,7 +291,7 @@ suite('JiraViewPane', () => {
 		await pane.lastRefresh;
 		await timeout(0);
 		assert.ok(firstDetailToken?.isCancellationRequested);
-		assert.match(pane.getAccessibleContent(), /^DEMO-2\n[\s\S]*Development: PR open[\s\S]*Also confirmed: PR merged[\s\S]*Issue description\s+Comments\s+Alex\nReviewed\n<em>as text<\/em>$/);
+		assert.match(pane.getAccessibleContent(), /^DEMO-2\n[\s\S]*Development: PR open[\s\S]*Also confirmed: PR merged[\s\S]*Issue description\s+Comments\s+Alex\nReviewed\n<em>as text<\/em>\s+Add a comment/);
 	});
 
 	test('distinguishes no comments from a failed lookup without losing issue details', async () => {
@@ -302,6 +313,146 @@ suite('JiraViewPane', () => {
 			await timeout(0);
 		}
 		assert.deepStrictEqual(requests, ['DEMO-1', 'DEMO-2']);
+	});
+
+	test('offers Add to Agent only for subtasks, tasks and bugs when chat is enabled', async () => {
+		const { host, services } = await openPane(async () => ({ issues: [{ key: 'DEMO-1', id: '1' }] }));
+		const chatEnabled = ChatContextKeys.enabled.bindTo(services.get(IContextKeyService));
+		let issueType: JiraIssueType | undefined;
+		services.stub(IJiraService, 'getIssue', async (key: string) => ({ id: key, key, issueType }));
+		const visibleButton = () => Array.from(host.querySelectorAll<HTMLElement>('.jira-details [role="button"]')).find(el => el.textContent === 'Add to Agent' && el.getClientRects().length);
+		const visibility = [];
+		for (const name of ['Task', 'Bug', 'Sub-task', 'Custom child', 'Story', 'Epic', undefined]) {
+			issueType = name ? { id: 'type', name, subtask: name === 'Custom child' || undefined } : undefined;
+			await openCommentComposer(host);
+			const before = !!visibleButton();
+			chatEnabled.set(true);
+			visibility.push([name, before, !!visibleButton()]);
+			chatEnabled.set(false);
+			host.querySelector<HTMLElement>('.jira-back .codicon-arrow-left')!.click();
+			await timeout(0);
+		}
+		assert.deepStrictEqual(visibility, [
+			['Task', false, true], ['Bug', false, true], ['Sub-task', false, true], ['Custom child', false, true],
+			['Story', false, false], ['Epic', false, false], [undefined, false, false],
+		]);
+	});
+
+	test('attaches only the open issue to the agent draft on keyboard activation', async () => {
+		const { host, services } = await openPane(async () => ({ issues: [{ key: 'DEMO-2', id: '2' }] }), undefined, undefined, async () => [{ body: 'Private comment' }]);
+		ChatContextKeys.enabled.bindTo(services.get(IContextKeyService)).set(true);
+		services.stub(IJiraService, 'getIssue', async (key: string) => ({ id: key, key, summary: 'Fix rendering', description: 'Render <tags> as text.', issueType: { id: '1', name: 'Bug' } }));
+		const attachments: IChatRequestVariableEntry[] = [];
+		let focused = false;
+		const widget = new class extends mock<IChatWidget>() {
+			override readonly input = new class extends mock<ChatInputPart>() {
+				override get currentModeKind() { return ChatModeKind.Agent; }
+			}();
+			override readonly attachmentModel = new class extends mock<ChatAttachmentModel>() {
+				override addContext(...entries: IChatRequestVariableEntry[]) { attachments.push(...entries); }
+			}();
+			override focusInput() { focused = true; }
+		}();
+		services.stub(IChatWidgetService, 'revealChatView', async () => widget);
+		await openCommentComposer(host);
+		const button = Array.from(host.querySelectorAll<HTMLElement>('.jira-details [role="button"]')).find(el => el.textContent === 'Add to Agent')!;
+		button.focus();
+		button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		await timeout(0);
+		assert.deepStrictEqual({ focused, attachments: attachments.map(({ kind, id, name, value }) => ({ kind, id, name, value })) }, {
+			focused: true, attachments: [{ kind: 'generic', id: 'jira:https://jira.example.org/team/browse/DEMO-2', name: 'DEMO-2', value: 'DEMO-2: Fix rendering\n\nhttps://jira.example.org/team/browse/DEMO-2\n\nRender <tags> as text.' }],
+		});
+	});
+
+	async function openCommentComposer(host: HTMLElement, index = 0) {
+		host.querySelectorAll('.monaco-list-row')[index].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await timeout(0);
+		const composer = host.querySelector<HTMLElement>('.jira-comment-composer')!;
+		const input = composer.querySelector('textarea')!;
+		return {
+			input, post: composer.querySelector<HTMLElement>('[role="button"]')!, feedback: composer.querySelector<HTMLElement>('[role="status"]')!,
+			type: (text: string) => {
+				input.value = text;
+				input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+			},
+		};
+	}
+
+	test('posts the exact comment once and refreshes the issue even if the first comment read is still pending', async () => {
+		const initialRead = new DeferredPromise<void>();
+		const posted = new DeferredPromise<string>();
+		const writes: string[][] = [];
+		const { host } = await openPane(async () => ({ issues: [{ id: '1', key: 'DEMO-1' }] }), undefined, undefined, async () => {
+			if (!posted.isSettled) {
+				await initialRead.p;
+				return [];
+			}
+			return [{ author: 'Alex', body: writes[0][1] }];
+		}, (key, text) => {
+			writes.push([key, text]);
+			return posted.p;
+		});
+		const { input, post, feedback, type } = await openCommentComposer(host);
+		type(' \n ');
+		post.click();
+		const text = '  First line\n<em>Second line</em>  ';
+		type(text);
+		post.focus();
+		post.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		post.click();
+		assert.deepStrictEqual([writes, input.readOnly, post.getAttribute('aria-disabled')], [[['DEMO-1', text]], true, 'true']);
+		await posted.complete('42');
+		await timeout(0);
+		await initialRead.complete();
+		await timeout(0);
+		assert.deepStrictEqual([host.querySelector('.jira-details p')?.textContent, input.value, post.getAttribute('aria-disabled'), feedback.textContent], [
+			`Alex\n${text}`, '', 'true', 'Comment posted.',
+		]);
+	});
+
+	test('retains the draft on rejection but not after a confirmed post whose comment refresh fails', async () => {
+		let attempts = 0;
+		const { host } = await openPane(async () => ({ issues: [{ id: '1', key: 'DEMO-1' }] }), undefined, undefined, async () => {
+			if (attempts === 2) {
+				throw new JiraError('network');
+			}
+			return [];
+		}, async () => {
+			if (++attempts === 1) {
+				throw new JiraError('permission');
+			}
+			return '42';
+		});
+		const { input, post, feedback, type } = await openCommentComposer(host);
+		type('My draft');
+		post.click();
+		await timeout(0);
+		assert.deepStrictEqual([input.value, input.readOnly, post.getAttribute('aria-disabled'), feedback.textContent?.includes(new JiraError('permission').message)], ['My draft', false, 'false', true]);
+		post.click();
+		await timeout(0);
+		assert.deepStrictEqual([attempts, input.value, feedback.textContent, host.querySelector('.jira-details')?.textContent?.includes('Could not load comments.')], [2, '', 'Comment posted.', true]);
+	});
+
+	test('ignores a late post after switching issues', async () => {
+		const posted = new DeferredPromise<string>();
+		const reads: string[] = [];
+		let postToken: CancellationToken | undefined;
+		const { host } = await openPane(async () => ({ issues: ['DEMO-1', 'DEMO-2'].map(key => ({ key, id: key })) }), undefined, undefined, async key => {
+			reads.push(key);
+			return [];
+		}, (_key, _text, token) => {
+			postToken = token;
+			return posted.p;
+		});
+		const first = await openCommentComposer(host);
+		first.type('First issue');
+		first.post.click();
+		host.querySelector<HTMLElement>('.jira-back .codicon-arrow-left')!.click();
+		const second = await openCommentComposer(host, 1);
+		second.type('Second issue draft');
+		await posted.complete('42');
+		await timeout(0);
+		assert.deepStrictEqual([reads, postToken?.isCancellationRequested, second.input.value, second.feedback.textContent], [['DEMO-1', 'DEMO-2'], true, 'Second issue draft', '']);
 	});
 
 	test('keeps status borders visible and removes the glow in high contrast', async () => {

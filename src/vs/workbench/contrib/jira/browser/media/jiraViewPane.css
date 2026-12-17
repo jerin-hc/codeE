@@ -95,3 +95,10 @@
 	white-space: pre-wrap;
 	user-select: text;
 }
+
+.jira-comment-composer {
+	display: grid;
+	gap: var(--vscode-spacing-size60);
+	margin-block-start: var(--vscode-spacing-size120);
+	white-space: normal;
+}

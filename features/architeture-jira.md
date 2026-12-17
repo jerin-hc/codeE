@@ -2,7 +2,7 @@
 
 # Jira service: architecture and usage
 
-The **Jira** tab in the editor's secondary sidebar lets you search issues with JQL and read issue details without leaving the workbench. To get started, [configure the site](#configure-the-site), then [connect from the Jira pane](#connect-from-the-jira-pane). The pane uses `IJiraService`, an internal workbench service for Jira Cloud and Jira Data Center, not an extension API. The pane remains read-only; workbench code can also [post a comment by issue ID or key](#post-a-comment).
+The **Jira** tab in the editor's secondary sidebar lets you search issues with JQL, read issue details, and post comments without leaving the workbench. To get started, [configure the site](#configure-the-site), then [connect from the Jira pane](#connect-from-the-jira-pane). The pane uses `IJiraService`, an internal workbench service for Jira Cloud and Jira Data Center, not an extension API. Workbench code can also [post a comment by issue ID or key](#post-a-comment).
 
 ## Architecture
 
@@ -16,7 +16,7 @@ Workbench consumer
 
 | Source | Responsibility |
 | --- | --- |
-| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, `getIssue`, `getComments`, and `getDevelopmentStatus`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for card development status, configuration, and accessibility. |
+| [`jiraViewPane.ts`](../src/vs/workbench/contrib/jira/browser/jiraViewPane.ts) | Collects credentials and calls `setCredentials`, `getIssues`, `getIssue`, `getComments`, `addComment`, and `getDevelopmentStatus`. The pane never constructs an HTTP authorization header. See [Jira pane architecture](../docs/jira-architecture.md) for card development status, configuration, and accessibility. |
 | [`jira.ts`](../src/vs/platform/jira/common/jira.ts) and [`jiraModels.ts`](../src/vs/platform/jira/common/jiraModels.ts) | The public service identifier, method signatures, `JiraError`, and normalized issue, user, and search types. Consumers import from this layer. |
 | [`jiraConfiguration.ts`](../src/vs/platform/jira/common/jiraConfiguration.ts) | Defines the settings schema and validates the site, page size, and timeout. |
 | [`jiraService.ts`](../src/vs/workbench/contrib/jira/common/jiraService.ts) | Resolves the configured site for each operation. Uses `IConfigurationService` and `ISecretStorageService` to keep credentials separate from settings. |
@@ -62,7 +62,7 @@ The service sends the email and token using HTTP Basic authentication over HTTPS
 
 ## Browse issues
 
-After connecting, **My active issues** groups your assigned, non-Done issues under their Jira parents. For example, an assigned subtask appears under its story and epic even when both belong to someone else. Those ancestors are labeled **Parent context** and excluded from the assigned count. Use **Search Jira Issues** for flat custom JQL results and **Load More** for the next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its read-only details and comments. The left arrow returns to the results without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
+After connecting, **My active issues** groups your assigned, non-Done issues under their Jira parents. For example, an assigned subtask appears under its story and epic even when both belong to someone else. Those ancestors are labeled **Parent context** and excluded from the assigned count. Use **Search Jira Issues** for flat custom JQL results and **Load More** for the next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its details and comments. To reply, type in **Add a comment** and select **Post Comment**. The left arrow returns to the results without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
 
 ## Provision credentials from workbench code
 
