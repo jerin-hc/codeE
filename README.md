@@ -1,6 +1,6 @@
 # codeE
 
-codeE is a fork of Code - OSS, the open-source editor behind Visual Studio Code. Use the built-in **Jira** tab to browse assigned issues, read and post comments, and search with Jira Query Language (JQL). You can also post comments with the native **Add Jira Comment** tool in Chat. Neither requires a Jira extension.
+codeE is a fork of Code - OSS, the open-source editor behind Visual Studio Code. The built-in **GitHub** and **Jira** tabs let you track open pull requests and assigned issues without installing extensions. You can also search with Jira Query Language (JQL) and post Jira comments from the sidebar or Chat.
 
 ## Build the app on Apple Silicon
 
@@ -30,6 +30,10 @@ To run the build directly without installing it, use this command from the repos
 ```sh
 open "../VSCode-darwin-arm64/Code - OSS.app"
 ```
+
+## Browse GitHub pull requests
+
+The built-in **GitHub** pane groups your open pull requests by repository. Each card shows draft status, your role, review requests, and your latest review decision. Direct review requests appear by default. Turn on **Show Team Review Requests** to include PRs requested only from your teams.
 
 ## Configure Jira
 
@@ -78,7 +82,7 @@ npx --yes pnpm@12.26.0 run build-fast &&
 
 ## TODO
 
-- [ ] Show the status of each linked GitHub pull request (open, merged, or closed without merging) on its Jira issue card, alongside the Jira issue status.
+- [ ] Show the status of each linked GitHub pull request (open, merged, or closed without merging) on its Jira issue card, alongside the Jira issue statgitus.
 - [ ] Add built-in support for additional coding agents, such as IBM Bob.
 
 ## License
