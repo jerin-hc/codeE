@@ -64,6 +64,8 @@ The service sends the email and token using HTTP Basic authentication over HTTPS
 
 After connecting, **My active issues** groups your assigned, non-Done issues under their Jira parents. For example, an assigned subtask appears under its story and epic even when both belong to someone else. Those ancestors are labeled **Parent context** and excluded from the assigned count. Use **Search Jira Issues** for flat custom JQL results and **Load More** for the next page. Submit an empty query to return to your active issues, or use **Refresh Jira Issues** to rerun the current query. Open an issue to see its details and comments. To reply, type in **Add a comment** and select **Post Comment**. The left arrow returns to the results without another search. **More Actions → Disconnect from Jira** clears the local credentials and results, but does not revoke the token at Atlassian.
 
+When a search has no results, the pane verifies the stored account before displaying the empty state. If Jira rejects the credentials, the pane shows an error and a warning notification with **Reconnect to Jira**. The warning appears once until the user reconnects or disconnects in the pane, or the site changes. Tokens are not renewed automatically.
+
 ## Provision credentials from workbench code
 
 Trusted code with an injected `IJiraService` can pass the Cloud credentials in memory instead of using the pane:

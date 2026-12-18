@@ -17,6 +17,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IJiraService, JiraError } from '../../../../../platform/jira/common/jira.js';
 import { JiraIssueType, JiraSearchRequest } from '../../../../../platform/jira/common/jiraModels.js';
+import { INotificationService, IPromptChoice, NoOpNotification } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { asCssVariableName } from '../../../../../platform/theme/common/colorUtils.js';
@@ -48,7 +49,11 @@ class TestJiraViewPane extends JiraViewPane {
 suite('JiraViewPane', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map(), getComments: IJiraService['getComments'] = async () => [], addComment?: IJiraService['addComment']) {
+	function createPane(getIssues: IJiraService['getIssues'], query?: string, getDevelopmentStatus: IJiraService['getDevelopmentStatus'] = async () => new Map(), getComments: IJiraService['getComments'] = async () => [], addComment?: IJiraService['addComment'], options?: {
+		validateConnection?: IJiraService['validateConnection'];
+		setCredentials?: IJiraService['setCredentials'];
+		prompt?: INotificationService['prompt'];
+	}) {
 		const configuration = new TestConfigurationService({
 			jira: { deployment: 'dataCenter', baseUrl: 'https://jira.example.org/team/', pageSize: 50, requestTimeoutMs: 1000 },
 			chat: { agent: { enabled: true } },
@@ -59,7 +64,15 @@ suite('JiraViewPane', () => {
 		services.stub(IViewDescriptorService, { getViewLocationById: () => ViewContainerLocation.AuxiliaryBar, onDidChangeLocation: Event.None });
 		services.stub(IPreferencesService, {});
 		services.stub(IQuickInputService, { input: async () => query });
-		services.stub(IJiraService, { getIssues, getDevelopmentStatus, getComments, addComment, getIssue: async key => ({ id: key, key, description: 'Issue description' }) });
+		services.stub(IJiraService, {
+			getIssues, getDevelopmentStatus, getComments, addComment,
+			validateConnection: options?.validateConnection ?? (async () => ({ id: 'account', displayName: 'Account' })),
+			setCredentials: options?.setCredentials,
+			getIssue: async key => ({ id: key, key, description: 'Issue description' }),
+		});
+		if (options?.prompt) {
+			services.stub(INotificationService, { prompt: options.prompt });
+		}
 		const host = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 		store.add(toDisposable(() => host.remove()));
 		host.style.height = '440px';
@@ -75,6 +88,91 @@ suite('JiraViewPane', () => {
 		await result.pane.lastRefresh;
 		return result;
 	}
+
+	test('verifies empty searches but not populated results', async () => {
+		let checks = 0;
+		const { pane } = await openPane(async ({ jql }) => ({
+			issues: jql.startsWith('assignee') ? [] : [{ id: '1', key: 'DEMO-1' }],
+		}), 'project = DEMO', undefined, undefined, undefined, {
+			validateConnection: async () => { checks++; return { id: 'account', displayName: 'Account' }; },
+		});
+		assert.deepStrictEqual([checks, pane.getAccessibleContent()], [1, 'My active issues: No issues found.']);
+		await pane.search();
+		assert.deepStrictEqual([checks, pane.getAccessibleContent().includes('DEMO-1')], [1, true]);
+	});
+
+	test('warns once for rejected credentials and allows reconnecting after an empty search', async () => {
+		let valid = false;
+		const notifications: IPromptChoice[][] = [];
+		const { pane } = await openPane(async () => ({ issues: [] }), 'replacement-token', undefined, undefined, undefined, {
+			validateConnection: async () => {
+				if (!valid) {
+					throw new JiraError('authentication', 401);
+				}
+				return { id: 'account', displayName: 'Account' };
+			},
+			setCredentials: async (_site, input) => { assert.strictEqual(input, 'replacement-token'); valid = true; },
+			prompt: (_severity, _message, choices) => { notifications.push(choices); return new NoOpNotification(); },
+		});
+		await pane.refresh();
+		assert.deepStrictEqual([notifications.length, pane.getAccessibleContent()], [1, new JiraError('authentication').message]);
+		assert.strictEqual(notifications[0][0].label, 'Reconnect to Jira');
+		await notifications[0][0].run();
+		assert.strictEqual(pane.getAccessibleContent(), 'My active issues: No issues found.');
+		valid = false;
+		await pane.refresh();
+		assert.strictEqual(notifications.length, 2);
+	});
+
+	test('warns on a rejected search without validating an empty result', async () => {
+		let checks = 0;
+		let warnings = 0;
+		const { pane } = await openPane(async () => { throw new JiraError('authentication', 401); }, undefined, undefined, undefined, undefined, {
+			validateConnection: async () => { checks++; return { id: 'account', displayName: 'Account' }; },
+			prompt: () => { warnings++; return new NoOpNotification(); },
+		});
+		assert.deepStrictEqual([checks, warnings, pane.getAccessibleContent()], [0, 1, new JiraError('authentication').message]);
+	});
+
+	test('waits for the last empty custom search page before checking credentials', async () => {
+		let checks = 0;
+		const { pane, host } = await openPane(async ({ jql, continuation }) => ({
+			issues: jql.startsWith('assignee') ? [{ id: '1', key: 'DEMO-1' }] : [],
+			continuation: !jql.startsWith('assignee') && !continuation ? 'next' : undefined,
+		}), 'project = DEMO', undefined, undefined, undefined, {
+			validateConnection: async () => { checks++; return { id: 'account', displayName: 'Account' }; },
+		});
+		await pane.search();
+		assert.deepStrictEqual([checks, pane.getAccessibleContent()], [0, 'project = DEMO (0)']);
+		host.querySelector<HTMLElement>('.jira-action .monaco-button')!.click();
+		await timeout(0);
+		assert.deepStrictEqual([checks, pane.getAccessibleContent()], [1, 'project = DEMO: No issues found.']);
+	});
+
+	test('reports connection-check failures rather than showing empty results', async () => {
+		let warnings = 0;
+		const { pane } = await openPane(async () => ({ issues: [] }), undefined, undefined, undefined, undefined, {
+			validateConnection: async () => { throw new JiraError('network'); },
+			prompt: () => { warnings++; return new NoOpNotification(); },
+		});
+		assert.deepStrictEqual([warnings, pane.getAccessibleContent()], [0, new JiraError('network').message]);
+	});
+
+	test('ignores a cancelled validation after a new search', async () => {
+		const started = new DeferredPromise<void>();
+		const validation = new DeferredPromise<void>();
+		const { pane } = createPane(async ({ jql }) => ({
+			issues: jql.startsWith('assignee') ? [] : [{ id: '1', key: 'DEMO-1' }],
+		}), 'project = DEMO', undefined, undefined, undefined, {
+			validateConnection: async () => { await started.complete(); await validation.p; throw new JiraError('authentication', 401); },
+		});
+		const initialRefresh = pane.lastRefresh;
+		await started.p;
+		await pane.search();
+		await validation.complete();
+		await initialRefresh;
+		assert.ok(pane.getAccessibleContent().includes('DEMO-1'));
+	});
 
 	test('loads assigned cards across pages and leaves custom searches paged', async () => {
 		const requests: JiraSearchRequest[] = [];

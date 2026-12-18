@@ -16,8 +16,9 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../base/common/date.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Event } from '../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { regionalLocale } from '../../../../base/common/platform.js';
+import Severity from '../../../../base/common/severity.js';
 import { themeColorFromId, ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
@@ -238,6 +239,8 @@ export class JiraViewPane extends ViewPane {
 	private readonly operation = this._register(new DisposableStore());
 	private readonly detailControls = this._register(new DisposableStore());
 	private readonly queryPrompt = this._register(new DisposableStore());
+	private readonly authenticationNotification = this._register(new MutableDisposable());
+	private authenticationNotified = false;
 	private readonly hasCredentials = jiraHasCredentials.bindTo(this.scopedContextKeyService);
 	private query: string | undefined;
 	private continuation: string | undefined;
@@ -328,6 +331,7 @@ export class JiraViewPane extends ViewPane {
 				if (e.affectsConfiguration('jira.baseUrl') || e.affectsConfiguration('jira.deployment')) {
 					this.query = undefined;
 					this.hasCredentials.reset();
+					this.resetAuthenticationNotification();
 				}
 				this.clearResults();
 				this.present('');
@@ -424,6 +428,14 @@ export class JiraViewPane extends ViewPane {
 				throw error;
 			}
 			if (error.code === 'configuration' || error.code === 'cloudSite' || error.code === 'authentication' || error.code === 'credentials') {
+				if (error.code === 'authentication' && !this.authenticationNotified) {
+					this.authenticationNotified = true;
+					const handle = this.notifications.prompt(Severity.Warning, error.message, [{
+						label: localize('reconnect', "Reconnect to Jira"),
+						run: () => this.connect(),
+					}]);
+					this.authenticationNotification.value = toDisposable(() => handle.close());
+				}
 				if (error.code !== 'authentication') {
 					this.hasCredentials.reset();
 				}
@@ -472,6 +484,10 @@ export class JiraViewPane extends ViewPane {
 					}
 					this.continuation = page.continuation;
 				} while (query === undefined && this.continuation !== undefined);
+				if (!this.cards.size && this.continuation === undefined) {
+					await this.jira.validateConnection(token);
+					CancellationToken.throwIfCanceled(token);
+				}
 				if (query === undefined) {
 					const ancestors = await getJiraIssueAncestors(this.jira, Array.from(this.cards.values()), token);
 					CancellationToken.throwIfCanceled(token);
@@ -726,6 +742,11 @@ export class JiraViewPane extends ViewPane {
 		return { label: localize('connect', "Connect to Jira"), run: () => this.connect() };
 	}
 
+	private resetAuthenticationNotification(): void {
+		this.authenticationNotified = false;
+		this.authenticationNotification.clear();
+	}
+
 	private connect(): Promise<void> {
 		return this.run(async token => {
 			const site = readJiraConfiguration(this.configurationService);
@@ -758,6 +779,7 @@ export class JiraViewPane extends ViewPane {
 				this.present(localize('connecting', "Connecting to {0}\u2026", site.baseUrl));
 				await this.jira.setCredentials(site, cloudAccount ? { ...cloudAccount, apiToken: accessToken } : accessToken, token);
 				CancellationToken.throwIfCanceled(token);
+				this.resetAuthenticationNotification();
 				this.hasCredentials.set(true);
 				await this.refresh();
 			}
@@ -773,6 +795,7 @@ export class JiraViewPane extends ViewPane {
 			this.present(localize('disconnecting', "Disconnecting from {0}\u2026", site.baseUrl));
 			await this.jira.clearCredentials(site);
 			CancellationToken.throwIfCanceled(token);
+			this.resetAuthenticationNotification();
 			this.query = undefined;
 			this.present(localize('disconnected', "Disconnected from {0}.", site.baseUrl), this.connectButton());
 		}, { label: localize('retry', "Retry"), run: () => this.disconnect() });
