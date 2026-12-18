@@ -1151,6 +1151,7 @@
 		"--connected-tab-min-name-width",
 		"--connected-tab-min-width",
 		"--inline-chat-frame-progress",
+		"--github-pr-card-border",
 		"--jira-card-border",
 		"--insert-border-color",
 		"--last-tab-add-tab-width",

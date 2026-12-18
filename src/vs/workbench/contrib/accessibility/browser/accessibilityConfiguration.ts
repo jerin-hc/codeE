@@ -71,6 +71,7 @@ export const enum AccessibilityVerbositySettingId {
 	ReplEditor = 'accessibility.verbosity.replEditor',
 	Comments = 'accessibility.verbosity.comments',
 	Jira = 'accessibility.verbosity.jira',
+	GitHubPullRequests = 'accessibility.verbosity.githubPullRequests',
 	DiffEditorActive = 'accessibility.verbosity.diffEditorActive',
 	Debug = 'accessibility.verbosity.debug',
 	Walkthrough = 'accessibility.verbosity.walkthrough',
@@ -242,6 +243,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.Comments]: {
 			description: localize('verbosity.comments', 'Provide information about actions that can be taken in the comment widget or in a file which contains comments.'),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.GitHubPullRequests]: {
+			description: localize('verbosity.githubPullRequests', "Show the accessibility help hint in the GitHub pull requests view."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.Jira]: {

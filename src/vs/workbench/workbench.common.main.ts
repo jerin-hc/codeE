@@ -304,6 +304,7 @@ import './contrib/sash/browser/sash.contribution.js';
 
 // Git
 import './contrib/github/browser/githubLinkPresentation.contribution.js';
+import './contrib/github/browser/githubPullRequests.contribution.js';
 
 // SCM
 import './contrib/scm/browser/scm.contribution.js';
