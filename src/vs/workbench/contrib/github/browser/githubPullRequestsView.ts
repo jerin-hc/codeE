@@ -5,18 +5,26 @@
 
 import * as dom from '../../../../base/browser/dom.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
+import { Button } from '../../../../base/browser/ui/button/button.js';
+import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
+import { Action } from '../../../../base/common/actions.js';
 import { cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { observableFromEvent } from '../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
+import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
+import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { GitHubRequestError } from '../../../../platform/github/common/githubTypes.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -26,6 +34,7 @@ import { WorkbenchObjectTree } from '../../../../platform/list/browser/listServi
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable, contrastBorder, registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../browser/parts/views/viewPane.js';
@@ -33,6 +42,9 @@ import { IViewDescriptorService } from '../../../common/views.js';
 import { GitHubApiClient } from '../../../services/github/browser/githubApiClient.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
+import { IChatWidgetService } from '../../chat/browser/chat.js';
+import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
+import { ChatConfiguration, ChatModeKind } from '../../chat/common/constants.js';
 import { getParticipatingPullRequests, ParticipatingPullRequest, PullRequestParticipation } from '../common/participatingPullRequests.js';
 import './media/githubPullRequestsView.css';
 
@@ -53,7 +65,18 @@ interface PullRequestTemplate {
 	readonly container: HTMLElement;
 	readonly label: IconLabel;
 	readonly metadata: HTMLElement;
+	readonly openInWeb: Action;
+	readonly toolbarContainer: HTMLElement;
+	readonly agentContainer: HTMLElement;
+	readonly agentButton: Button;
+	readonly disposables: DisposableStore;
+	readonly renderDisposables: DisposableStore;
 }
+
+const addToAgentWhen = ContextKeyExpr.and(
+	ChatContextKeys.enabled, ChatContextKeys.Setup.hidden.negate(), ChatContextKeys.Setup.disabledInWorkspace.negate(),
+	ContextKeyExpr.not(`config.${ChatAIDisabledSettingId}`), ContextKeyExpr.has(`config.${ChatConfiguration.AgentEnabled}`),
+)!;
 
 interface TreeElement {
 	readonly element: Row;
@@ -171,6 +194,8 @@ export class GitHubPullRequestsView extends ViewPane {
 		@IHoverService hoverService: IHoverService,
 		@INotificationService private readonly notifications: INotificationService,
 		@IStorageService private readonly storageService: IStorageService,
+		@IChatWidgetService private readonly chatWidgets: IChatWidgetService,
+		@ICommandService private readonly commands: ICommandService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.client = this._register(instantiationService.createInstance(GitHubApiClient));
@@ -181,21 +206,103 @@ export class GitHubPullRequestsView extends ViewPane {
 
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
+		const hoverDelegate = this._register(createInstantHoverDelegate());
 		const renderer: ITreeRenderer<Row, void, PullRequestTemplate> = {
 			templateId: 'githubPullRequest',
 			renderTemplate: parent => {
+				const disposables = new DisposableStore();
+				const renderDisposables = disposables.add(new DisposableStore());
 				const container = dom.append(parent, dom.$('.github-pull-request-row'));
-				return { container, label: new IconLabel(container), metadata: dom.append(container, dom.$('.github-pull-request-metadata')) };
+				const label = disposables.add(new IconLabel(container));
+				const toolbarContainer = dom.append(container, dom.$('.github-pull-request-toolbar'));
+				const toolbar = disposables.add(this.instantiationService.createInstance(WorkbenchToolBar, toolbarContainer, { hoverDelegate }));
+				const openInWeb = disposables.add(new Action('githubPullRequests.openInBrowser', '', ThemeIcon.asClassName(Codicon.globe)));
+				toolbar.setActions([openInWeb]);
+				disposables.add(toolbar.actionRunner.onDidRun(({ error }) => {
+					if (error) {
+						this.notifications.error(error);
+					}
+				}));
+				const metadata = dom.append(container, dom.$('.github-pull-request-metadata'));
+				const agentContainer = dom.append(container, dom.$('.github-pull-request-agent'));
+				const agentButton = disposables.add(new Button(agentContainer, { ...defaultButtonStyles, secondary: true }));
+				agentButton.label = localize('addToAgent', "Add to Agent");
+				disposables.add(dom.addDisposableListener(container, dom.EventType.CLICK, event => {
+					if (dom.isAncestor(event.target as HTMLElement, toolbarContainer) || dom.isAncestor(event.target as HTMLElement, agentContainer)) {
+						event.stopPropagation();
+					}
+				}));
+				return { container, label, metadata, openInWeb, toolbarContainer, agentContainer, agentButton, disposables, renderDisposables };
 			},
 			renderElement: ({ element }, _index, template) => {
+				template.renderDisposables.clear();
 				const card = !!element.url;
+				const token = cancelOnDispose(template.renderDisposables);
 				template.container.classList.toggle('github-pull-request-card', card);
 				template.container.style.setProperty('--github-pr-card-border', element.border ?? '');
 				template.metadata.hidden = !card;
+				template.toolbarContainer.hidden = !card;
 				template.label.setLabel(element.label, card ? undefined : element.description, { suffix: element.suffix, title: rowText(element) });
 				template.metadata.textContent = element.description ?? '';
+				template.openInWeb.label = localize('openInBrowser', "Open {0} in Browser", element.label);
+				template.openInWeb.run = async () => {
+					if (!element.url || element.url.scheme !== 'https' || !await this.openerService.open(element.url, { openExternal: true, fromUserGesture: true })) {
+						throw new Error(localize('openFailed', "Could not open the GitHub pull request."));
+					}
+				};
+				const keys = new Set(addToAgentWhen.keys());
+				template.renderDisposables.add(Event.runAndSubscribe(Event.filter(this.contextKeyService.onDidChangeContext, e => e.affectsSome(keys)), () => {
+					const visible = card && this.contextKeyService.contextMatchesRules(addToAgentWhen);
+					if (!visible && dom.isAncestorOfActiveElement(template.agentContainer)) {
+						this.tree.domFocus();
+					}
+					template.agentContainer.hidden = !visible;
+				}));
+				template.agentButton.enabled = true;
+				template.renderDisposables.add(template.agentButton.onDidClick(async event => {
+					event.stopPropagation();
+					if (!element.url || template.agentContainer.hidden) {
+						return;
+					}
+					template.agentButton.enabled = false;
+					try {
+						const widget = await this.chatWidgets.revealChatView();
+						if (token.isCancellationRequested || template.agentContainer.hidden) {
+							return;
+						}
+						if (!widget) {
+							throw new Error(localize('agentUnavailable', "Agent chat is unavailable."));
+						}
+						if (widget.input.currentModeKind !== ChatModeKind.Agent) {
+							if (!widget.supportsChangingModes || !widget.viewModel || !widget.input.currentChatModesObs.get().findModeById(ChatModeKind.Agent)) {
+								throw new Error(localize('agentModeUnavailable', "Agent mode is unavailable in this chat."));
+							}
+							await this.commands.executeCommand('workbench.action.chat.toggleAgentMode', { modeId: ChatModeKind.Agent, sessionResource: widget.viewModel.sessionResource });
+						}
+						if (token.isCancellationRequested || template.agentContainer.hidden) {
+							return;
+						}
+						if (widget.input.currentModeKind !== ChatModeKind.Agent) {
+							throw new Error(localize('agentModeUnavailable', "Agent mode is unavailable in this chat."));
+						}
+						widget.attachmentModel.addContext({
+							kind: 'generic', id: `github:${element.url.toString()}`, name: element.label, icon: Codicon.gitPullRequest,
+							value: `${element.label}\n\n${element.url.toString()}`,
+						});
+						widget.focusInput();
+					} catch (error) {
+						if (!token.isCancellationRequested) {
+							this.notifications.error(localize('addToAgentFailed', "Could not add {0} to Agent. {1}", element.label, toErrorMessage(error)));
+						}
+					} finally {
+						if (!token.isCancellationRequested) {
+							template.agentButton.enabled = true;
+						}
+					}
+				}));
 			},
-			disposeTemplate: template => template.label.dispose(),
+			disposeElement: (_element, _index, template) => template.renderDisposables.clear(),
+			disposeTemplate: template => template.disposables.dispose(),
 		};
 		const ariaLabel = observableFromEvent(this, Event.any(this.configurationService.onDidChangeConfiguration, this.keybindingService.onDidUpdateKeybindings), () => {
 			const label = localize('list', "My open GitHub pull requests");
@@ -206,7 +313,7 @@ export class GitHubPullRequestsView extends ViewPane {
 			return key ? localize('hint', "{0}, use {1} for accessibility help", label, key) : localize('hintCommand', "{0}, run Open Accessibility Help for keyboard navigation", label);
 		});
 		this.tree = this._register(this.instantiationService.createInstance(WorkbenchObjectTree<Row>, 'GitHubPullRequests', container,
-			{ getHeight: row => row.url ? 66 : 22, getTemplateId: () => renderer.templateId }, [renderer], {
+			{ getHeight: row => row.url ? 98 : 22, getTemplateId: () => renderer.templateId }, [renderer], {
 				collapseByDefault: false,
 				expandOnlyOnTwistieClick: true,
 				expandOnDoubleClick: false,
@@ -218,11 +325,7 @@ export class GitHubPullRequestsView extends ViewPane {
 				overrideStyles: this.getLocationBasedColors().listOverrideStyles,
 			}));
 		this._register(this.tree.onDidOpen(async ({ element }) => {
-			if (element?.url) {
-				if (element.url.scheme !== 'https' || !await this.openerService.open(element.url, { openExternal: true, fromUserGesture: true })) {
-					this.notifications.error(localize('openFailed', "Could not open the GitHub pull request."));
-				}
-			} else if (element?.action) {
+			if (element?.action) {
 				await this.refresh(element.action === 'signIn');
 			}
 		}));

@@ -85,7 +85,7 @@ for (const type of [AccessibleViewType.Help, AccessibleViewType.View]) {
 			}
 			return new AccessibleContentProvider(AccessibleViewProviderId.GitHubPullRequests, { type, untrustedContent: type === AccessibleViewType.View },
 				() => type === AccessibleViewType.Help
-					? localize('help', "Repositories group pull request cards you participate in. Each card includes draft, authorship, participation, and your review state. Use Up and Down to navigate, and Left and Right to collapse or expand a repository. Press Enter to open a pull request. Use the view toolbar to include or exclude team review requests and to refresh the list.")
+					? localize('help', "Repositories group pull request cards you participate in. Each card includes draft, authorship, participation, and your review state. Use Up and Down to navigate, and Left and Right to collapse or expand a repository. Use Tab to reach a card's Open in Browser and Add to Agent actions. Use the view toolbar to include or exclude team review requests and to refresh the list.")
 					: view.getAccessibleContent(),
 				() => view.focus(), AccessibilityVerbositySettingId.GitHubPullRequests);
 		},

@@ -9,10 +9,11 @@
 
 .github-pull-request-card {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr) auto;
 	align-content: center;
+	align-items: start;
 	gap: var(--vscode-spacing-size20);
-	height: 54px;
+	height: 86px;
 	margin: var(--vscode-spacing-size60) var(--vscode-spacing-size120);
 	padding-inline: var(--vscode-spacing-size100);
 	border: var(--vscode-strokeThickness) solid var(--github-pr-card-border);
@@ -32,10 +33,17 @@
 }
 
 .github-pull-request-metadata {
+	grid-column: 1 / -1;
 	overflow: hidden;
 	min-width: 0;
 	font-size: var(--vscode-fontSize-label2);
 	line-height: 16px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.github-pull-request-agent {
+	grid-column: 1 / -1;
+	justify-self: start;
+	max-width: 100%;
 }

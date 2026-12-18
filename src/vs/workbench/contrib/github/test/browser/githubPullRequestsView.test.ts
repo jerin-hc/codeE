@@ -6,10 +6,16 @@
 import assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IGitHubAccountClient } from '../../../../../platform/github/common/account/account.js';
 import { IPullRequestsClient } from '../../../../../platform/github/common/core/pullRequests.js';
@@ -17,9 +23,18 @@ import { IReviewsClient, Review } from '../../../../../platform/github/common/co
 import { ISearchClient } from '../../../../../platform/github/common/core/search.js';
 import { IUsersClient, User } from '../../../../../platform/github/common/core/users.js';
 import { GitHubRequestError } from '../../../../../platform/github/common/githubTypes.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { ChatAttachmentModel } from '../../../chat/browser/attachments/chatAttachmentModel.js';
+import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
+import { ChatInputPart } from '../../../chat/browser/widget/input/chatInputPart.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
+import { ChatModeKind } from '../../../chat/common/constants.js';
 import { GitHubPullRequestsView } from '../../browser/githubPullRequestsView.js';
 
 class TestPullRequestsView extends GitHubPullRequestsView {
@@ -38,8 +53,11 @@ class TestPullRequestsView extends GitHubPullRequestsView {
 suite('GitHub pull requests view', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function openPane() {
-		const services = workbenchInstantiationService(undefined, store);
+	async function openPane(setup?: (services: TestInstantiationService) => void) {
+		const configuration = new TestConfigurationService({ chat: { agent: { enabled: true } } });
+		const services = workbenchInstantiationService({ configurationService: () => configuration, contextKeyService: () => store.add(new ContextKeyService(configuration)) }, store);
+		const opened: Parameters<IOpenerService['open']>[] = [];
+		services.stub(IOpenerService, { open: async (...args) => { opened.push(args); return true; } });
 		const changed = store.add(new Emitter<void>());
 		let signedIn = true;
 		let searches = 0;
@@ -93,6 +111,7 @@ suite('GitHub pull requests view', () => {
 				return client;
 			},
 		});
+		setup?.(services);
 		const host = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 		host.style.width = '320px';
 		host.style.height = '240px';
@@ -103,7 +122,7 @@ suite('GitHub pull requests view', () => {
 		pane.setVisible(true);
 		await pane.lastRefresh;
 		return {
-			host, pane,
+			host, pane, services, opened,
 			signOut: () => {
 				signedIn = false;
 				changed.fire();
@@ -165,5 +184,96 @@ suite('GitHub pull requests view', () => {
 		const searchesAfterTabSwitch = getSearches();
 		await pane.refresh();
 		assert.deepStrictEqual([searchesAfterTabSwitch, getSearches()], [initialSearches, initialSearches * 2]);
+	});
+
+	test('opens a pull request only from its browser action', async () => {
+		const { host, opened } = await openPane();
+		const card = host.querySelector<HTMLElement>('.github-pull-request-card')!;
+		card.click();
+		card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await timeout(0);
+		const before = opened.length;
+		const action = card.querySelector<HTMLElement>('.codicon-globe')!;
+		action.click();
+		await timeout(0);
+		assert.deepStrictEqual([before, action.getAttribute('aria-label'), action.tabIndex, opened.map(([uri]) => uri.toString())], [
+			0, 'Open #42 Private change in Browser', 0, ['https://github.com/org/project/pull/42'],
+		]);
+	});
+
+	test('attaches the pull request to agent chat and respects AI visibility', async () => {
+		const { host, services } = await openPane();
+		const enabled = ChatContextKeys.enabled.bindTo(services.get(IContextKeyService));
+		const agentContainer = host.querySelector<HTMLElement>('.github-pull-request-card .github-pull-request-agent')!;
+		const before = agentContainer.hidden;
+		enabled.set(true);
+		assert.strictEqual(agentContainer.hidden, false, 'Add to Agent should become visible');
+		const attachments: IChatRequestVariableEntry[] = [];
+		let focused = false;
+		const widget = new class extends mock<IChatWidget>() {
+			override readonly input = new class extends mock<ChatInputPart>() {
+				override get currentModeKind() { return ChatModeKind.Agent; }
+			}();
+			override readonly attachmentModel = new class extends mock<ChatAttachmentModel>() {
+				override addContext(...entries: IChatRequestVariableEntry[]) { attachments.push(...entries); }
+			}();
+			override focusInput() { focused = true; }
+		}();
+		services.stub(IChatWidgetService, 'revealChatView', async () => widget);
+		const button = agentContainer.querySelector<HTMLElement>('[role="button"]')!;
+		assert.strictEqual(button.tabIndex, 0);
+		button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		await timeout(0);
+		enabled.set(false);
+		assert.deepStrictEqual({ before, hidden: agentContainer.hidden, focused, attachments: attachments.map(({ kind, id, name, value }) => ({ kind, id, name, value })) }, {
+			before: true, hidden: true, focused: true,
+			attachments: [{ kind: 'generic', id: 'github:https://github.com/org/project/pull/42', name: '#42 Private change', value: '#42 Private change\n\nhttps://github.com/org/project/pull/42' }],
+		});
+	});
+
+	test('does not attach a stale pull request after sign-out', async () => {
+		const { host, services, pane, signOut } = await openPane();
+		ChatContextKeys.enabled.bindTo(services.get(IContextKeyService)).set(true);
+		const pending = new DeferredPromise<IChatWidget | undefined>();
+		services.stub(IChatWidgetService, 'revealChatView', () => pending.p);
+		host.querySelector<HTMLElement>('.github-pull-request-card .github-pull-request-agent [role="button"]')!.click();
+		signOut();
+		await pane.lastRefresh;
+		let attached = false;
+		await pending.complete(upcastPartial<IChatWidget>({ attachmentModel: upcastPartial<ChatAttachmentModel>({ addContext: () => { attached = true; } }) }));
+		await timeout(0);
+		assert.strictEqual(attached, false);
+	});
+
+	test('switches to agent mode before attaching and reports an unavailable mode', async () => {
+		let mode = ChatModeKind.Ask;
+		let canSwitch = true;
+		const attachments: IChatRequestVariableEntry[] = [];
+		const errors: string[] = [];
+		const sessionResource = URI.parse('test:session');
+		const widget = new class extends mock<IChatWidget>() {
+			override readonly supportsChangingModes = true;
+			override readonly viewModel = upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource });
+			override readonly input = upcastPartial<ChatInputPart>({
+				get currentModeKind() { return mode; },
+				currentChatModesObs: upcastPartial<ChatInputPart['currentChatModesObs']>({ get: () => upcastPartial<ReturnType<ChatInputPart['currentChatModesObs']['get']>>({ findModeById: () => canSwitch ? upcastPartial<ReturnType<ReturnType<ChatInputPart['currentChatModesObs']['get']>['findModeById']>>({}) : undefined }) }),
+			});
+			override readonly attachmentModel = upcastPartial<ChatAttachmentModel>({ addContext: (...entries) => { attachments.push(...entries); } });
+			override focusInput() { }
+		}();
+		const { host, services } = await openPane(services => {
+			services.stub(IChatWidgetService, 'revealChatView', async () => widget);
+			services.stub(ICommandService, { executeCommand: async () => { mode = ChatModeKind.Agent; } });
+			services.stub(INotificationService, { error: (message: string) => { errors.push(message); } });
+		});
+		ChatContextKeys.enabled.bindTo(services.get(IContextKeyService)).set(true);
+		const button = host.querySelector<HTMLElement>('.github-pull-request-card .github-pull-request-agent [role="button"]')!;
+		button.click();
+		await timeout(0);
+		mode = ChatModeKind.Ask;
+		canSwitch = false;
+		button.click();
+		await timeout(0);
+		assert.deepStrictEqual([attachments.length, errors], [1, ['Could not add #42 Private change to Agent. Agent mode is unavailable in this chat.']]);
 	});
 });
