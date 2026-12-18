@@ -101,6 +101,21 @@ suite('JiraViewPane', () => {
 		assert.deepStrictEqual([checks, pane.getAccessibleContent().includes('DEMO-1')], [1, true]);
 	});
 
+	test('keeps loaded results when switching tabs and reloads on refresh', async () => {
+		let requests = 0;
+		const { pane } = await openPane(async () => {
+			requests++;
+			return { issues: [{ id: '1', key: 'DEMO-1' }] };
+		});
+		const initialRequests = requests;
+		pane.setVisible(false);
+		pane.setVisible(true);
+		await pane.lastRefresh;
+		const requestsAfterTabSwitch = requests;
+		await pane.refresh();
+		assert.deepStrictEqual([requestsAfterTabSwitch, requests], [initialRequests, initialRequests * 2]);
+	});
+
 	test('warns once for rejected credentials and allows reconnecting after an empty search', async () => {
 		let valid = false;
 		const notifications: IPromptChoice[][] = [];

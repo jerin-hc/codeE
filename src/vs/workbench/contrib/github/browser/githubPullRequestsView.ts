@@ -155,6 +155,7 @@ export class GitHubPullRequestsView extends ViewPane {
 	private tree!: WorkbenchObjectTree<Row>;
 	private roots: TreeElement[] = [];
 	private showTeamReviewRequests = false;
+	private hasLoaded = false;
 	private readonly showTeamReviewRequestsContext: IContextKey<boolean>;
 
 	constructor(
@@ -225,12 +226,21 @@ export class GitHubPullRequestsView extends ViewPane {
 				await this.refresh(element.action === 'signIn');
 			}
 		}));
-		this._register(Event.runAndSubscribe(Event.any(this.client.onDidChange, this.onDidChangeBodyVisibility), () => {
+		this._register(Event.runAndSubscribe(this.onDidChangeBodyVisibility, () => {
 			if (this.isBodyVisible()) {
-				void this.refresh();
+				if (!this.hasLoaded) {
+					void this.refresh();
+				}
 			} else {
 				this.request.clear();
-				this.setRows([]);
+			}
+		}));
+		this._register(this.client.onDidChange(() => {
+			this.hasLoaded = false;
+			this.request.clear();
+			this.setRows([]);
+			if (this.isBodyVisible()) {
+				void this.refresh();
 			}
 		}));
 	}
@@ -270,6 +280,7 @@ export class GitHubPullRequestsView extends ViewPane {
 	}
 
 	async refresh(signIn = false): Promise<void> {
+		this.hasLoaded = false;
 		this.request.clear();
 		const token = cancelOnDispose(this.request);
 		this.setRows([{ element: { id: 'loading', label: localize('loading', "Loading pull requests...") }, children: [] }]);
@@ -317,6 +328,7 @@ export class GitHubPullRequestsView extends ViewPane {
 			} else if (!roots.length) {
 				roots.push({ element: { id: 'empty', label: localize('empty', "No open pull requests involve you.") }, children: [] });
 			}
+			this.hasLoaded = true;
 			this.setRows(roots);
 			status(result.incomplete || !visiblePullRequests.length ? rowText(roots[0].element) : localize('count', "Open pull requests: {0}", visiblePullRequests.length));
 		} catch (error) {

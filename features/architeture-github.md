@@ -24,6 +24,6 @@ Use **Refresh GitHub Pull Requests** in the view toolbar to rerun the searches. 
 ## Architecture
 
 - [View registration](../src/vs/workbench/contrib/github/browser/githubPullRequests.contribution.ts) contributes the sidebar, refresh action, and accessibility providers.
-- [GitHubPullRequestsView](../src/vs/workbench/contrib/github/browser/githubPullRequestsView.ts) loads results when visible, cancels superseded searches, clears old results when the account changes or the view is hidden, and renders collapsible repository parents with pull request children.
+- [GitHubPullRequestsView](../src/vs/workbench/contrib/github/browser/githubPullRequestsView.ts) loads results the first time it becomes visible, retains them while hidden, and reloads on explicit refresh or account changes. It cancels superseded searches and renders collapsible repository parents with pull request children.
 - [GitHubApiClient](../src/vs/workbench/services/github/browser/githubApiClient.ts) manages the selected account's authenticated client. The view does not read or store credentials.
 - [Participation search](../src/vs/workbench/contrib/github/common/participatingPullRequests.ts) uses the typed GitHub REST search client, collects pages, merges results by GitHub ID rather than repository-local PR number, and enriches each PR with direct or team review-request details, draft status, and the viewer's latest review.

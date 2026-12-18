@@ -42,6 +42,7 @@ suite('GitHub pull requests view', () => {
 		const services = workbenchInstantiationService(undefined, store);
 		const changed = store.add(new Emitter<void>());
 		let signedIn = true;
+		let searches = 0;
 		const viewer = upcastPartial<User>({ id: 7, login: 'viewer' });
 		let review: Review | undefined;
 		const url = 'https://github.com/org/project/pull/42';
@@ -64,6 +65,7 @@ suite('GitHub pull requests view', () => {
 			};
 			override readonly search = new class extends mock<ISearchClient>() {
 				override async issuesAndPullRequests(query: string) {
+					searches++;
 					if (review && !query.includes('reviewed-by:')) {
 						return { total_count: 0, incomplete_results: false, items: [] };
 					}
@@ -106,6 +108,7 @@ suite('GitHub pull requests view', () => {
 				signedIn = false;
 				changed.fire();
 			},
+			getSearches: () => searches,
 			submitReview: (state: Review['state']) => {
 				review = upcastPartial<Review>({ user: viewer, state, submitted_at: '2026-01-02T00:00:00Z' });
 				return pane.refresh();
@@ -151,5 +154,16 @@ suite('GitHub pull requests view', () => {
 			during: 'Loading pull requests...',
 			after: 'Sign in to GitHub with Repository Access',
 		});
+	});
+
+	test('keeps loaded results when switching tabs and reloads on refresh', async () => {
+		const { pane, getSearches } = await openPane();
+		const initialSearches = getSearches();
+		pane.setVisible(false);
+		pane.setVisible(true);
+		await pane.lastRefresh;
+		const searchesAfterTabSwitch = getSearches();
+		await pane.refresh();
+		assert.deepStrictEqual([searchesAfterTabSwitch, getSearches()], [initialSearches, initialSearches * 2]);
 	});
 });
